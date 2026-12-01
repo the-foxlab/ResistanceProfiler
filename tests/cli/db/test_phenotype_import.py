@@ -1,4 +1,4 @@
-"""Tests for rank-based phenotype import: verbatim labels, bare-rank input, metadata (T2)."""
+"""Tests for rank-based phenotype import, schema/model defaults, and rank inference."""
 
 from __future__ import annotations
 
@@ -8,222 +8,103 @@ import pytest
 
 from respro.cli.init import init_project
 from respro.core.phenotype_ranks import label_to_rank
-from respro.db.schema import open_project_db
+from respro.db.models import ResistanceRule, ResistanceRuleSet
+from respro.db.schema import create_schema, open_project_db
 from tests.conftest import TINY_REF_SEQ, write_genbank
 
 
-def _tiny_genbank(tmp_path: Path) -> Path:
-    return write_genbank(tmp_path / 'tiny.gb', [
-        {
-            'id': 'tiny_ref',
-            'accession': 'tiny_ref',
-            'sequence': TINY_REF_SEQ,
-            'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
-        }
-    ])
-
-
-def _rules_tsv(tmp_path: Path, phenotype_column: str, rows: list[tuple]) -> Path:
-    header = (
-        'feature\treference_identifier\tposition\treference\tmutation\t'
-        f'antiviral\t{phenotype_column}\n'
-    )
-    lines = [header]
-    for row in rows:
-        lines.append('\t'.join(str(c) for c in row) + '\n')
+def _import_phenotypes(tmp_path: Path, rows: list[tuple]) -> Path:
+    gb = write_genbank(tmp_path / 'tiny.gb', [{
+        'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ,
+        'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
+    }])
+    header = 'feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\n'
     tsv = tmp_path / 'rules.tsv'
-    tsv.write_text(''.join(lines))
-    return tsv
+    tsv.write_text(header + ''.join('\t'.join(str(c) for c in r) + '\n' for r in rows))
+    db = tmp_path / 'proj.db'
+    init_project(db_path=db, name='t', genbank_paths=[gb], rules_tsv=tsv, additional_info=False)
+    return db
 
 
 def _stored_phenotypes(db: Path) -> list[tuple[str, str]]:
     conn = open_project_db(db)
-    rows = conn.execute(
-        'SELECT phenotype, clinical_phenotype FROM resistance_rule ORDER BY id'
-    ).fetchall()
-    conn.close()
-    return [(r['phenotype'], r['clinical_phenotype']) for r in rows]
+    try:
+        return [(r['phenotype'], r['clinical_phenotype']) for r in conn.execute('SELECT phenotype, clinical_phenotype FROM resistance_rule ORDER BY id').fetchall()]
+    finally:
+        conn.close()
 
 
 def _inferred_ranks(db: Path) -> set[int]:
-    """Derive the rank set from stored rule labels via the vocabulary."""
-    conn = open_project_db(db)
-    rows = conn.execute(
-        'SELECT phenotype, clinical_phenotype FROM resistance_rule'
-    ).fetchall()
-    conn.close()
     ranks: set[int] = set()
-    for row in rows:
-        for col in ('phenotype', 'clinical_phenotype'):
-            label = (row[col] or '').strip()
-            if label:
-                rank = label_to_rank(label)
-                if rank is not None:
-                    ranks.add(rank)
+    for p, cp in _stored_phenotypes(db):
+        for label in (p.strip(), cp.strip()):
+            if label and (rank := label_to_rank(label)) is not None:
+                ranks.add(rank)
     return ranks
 
 
-class TestVerbatimLabelStorage:
-    """Imported phenotype labels are stored lowercased + whitespace-stripped, verbatim."""
+class TestPhenotypeImport:
+    @pytest.mark.parametrize(
+        'raw_label,expected',
+        [
+            ('Low-level resistance', 'low-level resistance'),
+            ('  Low-Level Resistance  ', 'low-level resistance'),
+            ('HRI', 'hri'),
+            ('3', 'low-level resistance'),
+            ('2', 'potential low-level resistance'),
+            ('', ''),
+        ],
+    )
+    def test_verbatim_bare_rank_and_empty_storage(self, tmp_path: Path, raw_label: str, expected: str) -> None:
+        db = _import_phenotypes(tmp_path, [('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', raw_label)])
+        assert _stored_phenotypes(db) == [(expected, '')]
 
-    def test_multi_word_label_stored_verbatim_lowercased(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'Low-level resistance'),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _stored_phenotypes(db) == [('low-level resistance', '')]
-
-    def test_label_whitespace_and_case_normalized(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', '  Low-Level Resistance  '),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _stored_phenotypes(db) == [('low-level resistance', '')]
-
-    def test_hri_label_stored_verbatim(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'HRI'),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _stored_phenotypes(db) == [('hri', '')]
-
-
-class TestBareRankInput:
-    """A bare integer rank resolves to the canonical fallback label."""
-
-    def test_bare_rank_3_resolves_to_fallback(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', '3'),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _stored_phenotypes(db) == [('low-level resistance', '')]
-
-    def test_bare_rank_2_resolves_to_fallback(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', '2'),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _stored_phenotypes(db) == [('potential low-level resistance', '')]
-
-
-class TestUnknownLabelHardFails:
-    """An unknown non-empty phenotype label raises during import."""
-
-    def test_unknown_label_raises(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'foobar'),
-        ])
-        db = tmp_path / 'proj.db'
+    @pytest.mark.parametrize('bad_label', ['foobar', 'res'])
+    def test_unknown_label_hard_fails(self, tmp_path: Path, bad_label: str) -> None:
         with pytest.raises(ValueError, match='Unknown phenotype label'):
-            init_project(
-                db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-                rules_tsv=tsv, additional_info=False,
-            )
+            _import_phenotypes(tmp_path, [('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', bad_label)])
 
-    def test_old_shorthand_rejected(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'res'),
-        ])
-        db = tmp_path / 'proj.db'
-        with pytest.raises(ValueError, match='Unknown phenotype label'):
-            init_project(
-                db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-                rules_tsv=tsv, additional_info=False,
-            )
-
-    def test_multiple_unknown_labels_all_reported(self, tmp_path: Path) -> None:
-        """
-        The importer accumulates per-row errors and raises once at the end so a
-        user sees every bad row in one pass. Raising on the first bad row
-        forces an iterative fix-rerun cycle and is a regression of the
-        pre-rank-refactor behaviour.
-        """
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'foobar'),
-            ('gag', 'tiny_ref', 3, 'A', 'E', 'DrugA', 'bazqux'),
-        ])
-        db = tmp_path / 'proj.db'
+    def test_multiple_unknown_labels_all_reported_in_one_pass(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError) as exc_info:
-            init_project(
-                db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-                rules_tsv=tsv, additional_info=False,
-            )
-        message = str(exc_info.value)
-        assert 'foobar' in message
-        assert 'bazqux' in message
+            _import_phenotypes(tmp_path, [
+                ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'foobar'),
+                ('gag', 'tiny_ref', 3, 'A', 'E', 'DrugA', 'bazqux'),
+            ])
+        msg = str(exc_info.value)
+        assert 'foobar' in msg and 'bazqux' in msg
+
+    @pytest.mark.parametrize(
+        'rows,expected_ranks',
+        [
+            ([('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'Susceptible'), ('gag', 'tiny_ref', 6, 'P', 'V', 'DrugA', 'Intermediate'), ('gag', 'tiny_ref', 4, 'F', 'L', 'DrugA', 'Resistant')], {1, 4, 5}),
+            ([('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'Susceptible'), ('gag', 'tiny_ref', 6, 'P', 'V', 'DrugA', 'Resistant')], {1, 5}),
+            ([('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', '')], set()),
+        ],
+    )
+    def test_phenotype_ranks_inference(self, tmp_path: Path, rows: list[tuple], expected_ranks: set[int]) -> None:
+        assert _inferred_ranks(_import_phenotypes(tmp_path, rows)) == expected_ranks
 
 
-class TestEmptyPhenotype:
-    """An empty phenotype cell stores '' (rank 0 / unknown)."""
+class TestPhenotypeDefaults:
+    def test_schema_tables_and_models_default_to_empty_string(self, tmp_path: Path) -> None:
+        conn = create_schema(tmp_path / 't.db')
+        try:
+            conn.execute("INSERT INTO project (name) VALUES ('p')")
+            conn.execute("INSERT INTO reference (project_id, name, length) VALUES (1, 'r', 9)")
+            conn.execute("INSERT INTO feature (reference_id, name, start, end, strand) VALUES (1, 'g', 0, 9, '+')")
+            conn.execute("INSERT INTO drug (project_id, name) VALUES (1, 'd')")
+            conn.execute("INSERT INTO resistance_rule (feature_id, drug_id, position, mutation) VALUES (1, 1, 1, 'E')")
+            conn.execute("INSERT INTO resistance_formula_rule (drug_id, formula_id, normalized_expression) VALUES (1, 'f1', 'mut_A')")
+            r1 = conn.execute('SELECT phenotype, clinical_phenotype FROM resistance_rule WHERE id = 1').fetchone()
+            r2 = conn.execute('SELECT phenotype, clinical_phenotype FROM resistance_formula_rule WHERE id = 1').fetchone()
+            assert (r1['phenotype'], r1['clinical_phenotype']) == ('', '')
+            assert (r2['phenotype'], r2['clinical_phenotype']) == ('', '')
+        finally:
+            conn.close()
 
-    def test_empty_phenotype_stores_empty_string(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', ''),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
+        rule = ResistanceRule(
+            id=1, feature_name='g', feature_id=1, drug_name='d', drug_id=1,
+            reference_identifier='', position=1, reference='K', mutation='E', phenotype='resistant',
         )
-        assert _stored_phenotypes(db) == [('', '')]
-
-
-class TestPhenotypeRanksInference:
-    """Ranks are inferable from imported labels via the vocabulary at read time."""
-
-    def test_three_tier_ranks_inferred(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'Susceptible'),
-            ('gag', 'tiny_ref', 6, 'P', 'V', 'DrugA', 'Intermediate'),
-            ('gag', 'tiny_ref', 4, 'F', 'L', 'DrugA', 'Resistant'),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _inferred_ranks(db) == {1, 4, 5}
-
-    def test_two_tier_ranks_inferred(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', 'Susceptible'),
-            ('gag', 'tiny_ref', 6, 'P', 'V', 'DrugA', 'Resistant'),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        assert _inferred_ranks(db) == {1, 5}
-
-    def test_empty_phenotypes_infer_no_severity_ranks(self, tmp_path: Path) -> None:
-        tsv = _rules_tsv(tmp_path, 'phenotype', [
-            ('gag', 'tiny_ref', 2, 'K', 'E', 'DrugA', ''),
-        ])
-        db = tmp_path / 'proj.db'
-        init_project(
-            db_path=db, name='t', genbank_paths=[_tiny_genbank(tmp_path)],
-            rules_tsv=tsv, additional_info=False,
-        )
-        # No severity labels stored, so no severity ranks are inferred.
-        assert _inferred_ranks(db) == set()
+        assert rule.clinical_phenotype == ''
+        assert ResistanceRuleSet(id=1, drug_name='d', drug_id=1, phenotype='resistant').clinical_phenotype == ''
