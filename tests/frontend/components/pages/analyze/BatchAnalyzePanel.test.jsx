@@ -3,43 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useState } from 'react';
 
 import { installMockXhr } from '../../../helpers/xhr';
+import { makeAnalyzeLogic } from '../../../helpers/analyzeLogic';
 import { BatchAnalyzePanel } from '@/components/pages/analyze/BatchAnalyzePanel';
 import { useBatchManager } from '@/hooks/useBatchManager';
 
 function makePanelLogic(overrides = {}) {
-  return {
+  return makeAnalyzeLogic({
     selectedDatabase: { id: 'db1', display_name: 'HSV-1 DB' },
-    buildReportUrl: (id) => `/api/report?artifact_id=${id}`,
-    buildArtifactUrl: (id) => `/api/artifact?artifact_id=${id}`,
-    batchMode: 'vcf',
-    batchVcfFiles: [],
-    batchFastaFiles: [],
-    batchJsonFiles: [],
-    batchReferenceFasta: null,
-    batchSamples: [],
-    isBatchUploading: false,
-    batchSubmitting: false,
-    isBatchPolling: false,
-    isBatchDownloadBusy: false,
-    batchError: null,
-    batchRateLimitCooldown: 0,
-    batchSubmitted: false,
-    batchMaxSamples: 25,
-    batchVcfCutoffs: { min_af: 0.01, min_depth: 10 },
-    setBatchVcfCutoffs: vi.fn(),
-    addBatchVcfFiles: vi.fn(),
-    addBatchFastaFiles: vi.fn(),
-    addBatchJsonFiles: vi.fn(),
-    addBatchBamFiles: vi.fn(),
-    attachBatchBam: vi.fn(),
-    removeBatchFile: vi.fn(),
-    uploadBatchReferenceFasta: vi.fn(),
-    submitBatch: vi.fn(),
-    stopBatchPolling: vi.fn(),
-    downloadAllBatchArtifacts: vi.fn(),
-    resetBatch: vi.fn(),
     ...overrides,
-  };
+  });
 }
 
 describe('BatchAnalyzePanel', () => {

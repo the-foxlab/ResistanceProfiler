@@ -2,50 +2,13 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SingleAnalyzePanel } from '@/components/pages/analyze/SingleAnalyzePanel';
+import { makeAnalyzeLogic } from '../../../helpers/analyzeLogic';
 
 function makePanelLogic(overrides = {}) {
-  return {
+  return makeAnalyzeLogic({
     selectedDatabase: { id: 'db1', display_name: 'HSVdb' },
-    vcfInput: {
-      vcf_id: '',
-      input_display_name: '',
-      reference_id: '',
-      bam_id: null,
-      sample: '',
-      min_af: 0.01,
-      min_depth: 10,
-    },
-    setVcfInput: vi.fn(),
-    fastaInput: {
-      fasta_id: '',
-      input_display_name: '',
-      sample: '',
-    },
-    setFastaInput: vi.fn(),
-    jsonInputId: '',
-    isRegenerateBusy: false,
-    runRegenerateFromJson: vi.fn(),
-    uploadFastaFile: vi.fn(),
-    uploadVcfFile: vi.fn(),
-    uploadReferenceFile: vi.fn(),
-    uploadBamFile: vi.fn(),
-    uploadJsonFile: vi.fn(),
-    isUploading: false,
-    activeProfileMode: 'vcf',
-    isProfileBusy: false,
-    canCancelJob: false,
-    isCancelingJob: false,
-    cancelActiveJob: vi.fn(),
-    runSelectedProfile: vi.fn(),
-    statusError: '',
-    selectedProfileReportPath: '',
-    setSelectedProfileReportPath: vi.fn(),
-    reportOptions: [],
-    buildReportUrl: (p) => `/api/report?artifact_id=${p}`,
-    buildArtifactUrl: (p) => `/api/artifact?artifact_id=${p}`,
-    inlineReportPath: '',
     ...overrides,
-  };
+  });
 }
 
 function StatefulPanelHarness({ mode = 'vcf', onUploadReady }) {

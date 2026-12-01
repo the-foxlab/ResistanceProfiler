@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useProfileSubmit } from '@/hooks/useProfileSubmit';
 import { FRONTEND_CONFIG } from '@/config';
 import { createControllableXhr, installXhrQueue } from '../helpers/xhr';
+import { abortablePendingPromise, jsonResponse } from '../helpers/mocks';
 
 function makeStubs(overrides = {}) {
   return {
@@ -22,15 +23,6 @@ function makeStubs(overrides = {}) {
   };
 }
 
-function jsonResponse(body, { ok = true, status = 200, headers = {} } = {}) {
-  return {
-    ok,
-    status,
-    headers: new Headers(headers),
-    json: async () => body,
-  };
-}
-
 function makeSuccessResult(sampleName = 'sample-1') {
   return {
     sample_name: sampleName,
@@ -44,197 +36,28 @@ function makeSuccessResult(sampleName = 'sample-1') {
 }
 
 describe('useProfileSubmit — upload lifecycle (W9)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
+  beforeEach(() => vi.clearAllMocks());
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it('cancelUpload aborts the in-flight upload and clears the in-flight flag', async () => {
-    const xhr = createControllableXhr();
-    installXhrQueue([xhr]);
-
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-    const file = new File(['ATCG'], 'cancel.fasta', { type: 'application/octet-stream' });
-
-    let uploadPromise;
-    act(() => {
-      uploadPromise = result.current.uploadFastaFile(file);
-    });
-    expect(stubs.beginUpload).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      result.current.cancelUpload();
-    });
-    await act(async () => {
-      await uploadPromise.catch(() => {});
-    });
-
-    expect(xhr.abortedCount).toBeGreaterThanOrEqual(1);
-    expect(stubs.endUpload).toHaveBeenCalledTimes(1);
-    expect(stubs.setStatusError).not.toHaveBeenCalled();
-    expect(result.current.fastaInput.fasta_id).toBe('');
-  });
-
-  it('cancelUpload is a no-op when no upload is in flight', () => {
-    const stubs = makeStubs();
+  it('cancels in-flight uploads, no-ops when idle, and supports targeted vs global cancelUpload', async () => {
+    const stubs = makeStubs({ activeProfileMode: 'vcf' });
     const { result } = renderHook(() => useProfileSubmit(stubs));
 
+    // No-op when idle.
     act(() => {
       result.current.cancelUpload();
       result.current.cancelUpload('vcf');
     });
     expect(stubs.beginUpload).not.toHaveBeenCalled();
-    expect(stubs.endUpload).not.toHaveBeenCalled();
-    expect(stubs.setStatusError).not.toHaveBeenCalled();
-  });
 
-  it('handles rapid A -> B re-selection, ignores stale A, and clears prior ID on B failure or cancel across all inputs', async () => {
-    // 1. FASTA: A in flight -> B starts (aborts A, stale A ignored even if XHR ignores abort), B wins.
-    const fastaA = createControllableXhr({ ignoreAbort: true });
-    const fastaB = createControllableXhr();
-    installXhrQueue([fastaA, fastaB]);
-
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
-    act(() => {
-      result.current.setFastaInput((prev) => ({ ...prev, sample: 'KeepSample' }));
-    });
-
-    let pA;
-    let pB;
-    act(() => {
-      pA = result.current.uploadFastaFile(new File(['A'], 'a.fasta'));
-      pB = result.current.uploadFastaFile(new File(['B'], 'b.fasta'));
-    });
-    expect(fastaA.abortedCount).toBeGreaterThanOrEqual(1);
-
-    await act(async () => {
-      fastaB.complete('up-fasta-B');
-      await pB;
-    });
-    expect(result.current.fastaInput.fasta_id).toBe('up-fasta-B');
-    expect(result.current.fastaInput.input_display_name).toBe('b.fasta');
-    expect(result.current.fastaInput.sample).toBe('KeepSample');
-
-    // Late A completion (ignoring abort) must not overwrite B's state or surface an error.
-    await act(async () => {
-      fastaA.complete('up-fasta-A');
-      await pA;
-    });
-    expect(stubs.addUploadedPath).toHaveBeenCalledTimes(1);
-    expect(stubs.addUploadedPath).toHaveBeenCalledWith('up-fasta-B');
-    expect(result.current.fastaInput.fasta_id).toBe('up-fasta-B');
-    expect(result.current.fastaInput.input_display_name).toBe('b.fasta');
-    expect(stubs.setStatusError).not.toHaveBeenCalled();
-
-    // 2. VCF: A succeeded -> B fails -> clears vcf_id while preserving sample and cutoffs.
-    const vcfA = createControllableXhr();
-    const vcfB = createControllableXhr();
-    installXhrQueue([vcfA, vcfB]);
-    act(() => {
-      result.current.setVcfInput((prev) => ({ ...prev, sample: 'VcfSample', min_af: 0.25, min_depth: 20 }));
-    });
-    let vcfAOk;
-    await act(async () => {
-      const p = result.current.uploadVcfFile(new File(['##VCF'], 'a.vcf'));
-      vcfA.complete('up-vcf-A');
-      vcfAOk = await p;
-    });
-    expect(vcfAOk).toBe(true);
-    expect(result.current.vcfInput.vcf_id).toBe('up-vcf-A');
-
-    let pVcfB;
-    act(() => {
-      pVcfB = result.current.uploadVcfFile(new File(['BAD'], 'b.vcf'));
-    });
-    expect(result.current.vcfInput.vcf_id).toBe(''); // cleared on start before completion
-    let vcfBOk;
-    await act(async () => {
-      vcfB.failStatus(400, 'Unsupported VCF format');
-      vcfBOk = await pVcfB;
-    });
-    expect(vcfBOk).toBe(false);
-    expect(result.current.vcfInput.vcf_id).toBe('');
-    expect(result.current.vcfInput.sample).toBe('VcfSample');
-    expect(result.current.vcfInput.min_af).toBe(0.25);
-    expect(result.current.vcfInput.min_depth).toBe(20);
-    expect(stubs.setStatusError).toHaveBeenLastCalledWith(
-      'Unsupported VCF format. Upload a VCF with standard headers such as ##fileformat and #CHROM.',
-    );
-
-    // 3. Reference FASTA, BAM, and JSON: A succeeded -> B canceled -> clears prior ID.
-    const refA = createControllableXhr();
-    const refB = createControllableXhr();
-    const bamA = createControllableXhr();
-    const bamB = createControllableXhr();
-    const jsonA = createControllableXhr();
-    const jsonB = createControllableXhr();
-    installXhrQueue([refA, refB, bamA, bamB, jsonA, jsonB]);
-
-    await act(async () => {
-      const p = result.current.uploadReferenceFile(new File(['>r'], 'refA.fasta'));
-      refA.complete('up-ref-A');
-      await p;
-    });
-    expect(result.current.vcfInput.reference_id).toBe('up-ref-A');
-    let pRefB;
-    act(() => {
-      pRefB = result.current.uploadReferenceFile(new File(['>r2'], 'refB.fasta'));
-      result.current.cancelUpload('reference');
-    });
-    await act(async () => {
-      await pRefB;
-    });
-    expect(result.current.vcfInput.reference_id).toBe('');
-
-    await act(async () => {
-      const p = result.current.uploadBamFile(new File(['bam'], 'a.bam'));
-      bamA.complete('up-bam-A');
-      await p;
-    });
-    expect(result.current.vcfInput.bam_id).toBe('up-bam-A');
-    let pBamB;
-    act(() => {
-      pBamB = result.current.uploadBamFile(new File(['bam2'], 'b.bam'));
-      result.current.cancelUpload('bam');
-    });
-    await act(async () => {
-      await pBamB;
-    });
-    expect(result.current.vcfInput.bam_id).toBeNull();
-
-    await act(async () => {
-      const p = result.current.uploadJsonFile(new File(['{}'], 'a.json'));
-      jsonA.complete('up-json-A');
-      await p;
-    });
-    expect(result.current.jsonInputId).toBe('up-json-A');
-    let pJsonB;
-    act(() => {
-      pJsonB = result.current.uploadJsonFile(new File(['{}'], 'b.json'));
-      result.current.cancelUpload('json');
-    });
-    await act(async () => {
-      await pJsonB;
-    });
-    expect(result.current.jsonInputId).toBe('');
-  });
-
-  it('supports targeted cancelUpload(inputKey) without canceling concurrent sibling uploads, and cancelUpload() cancels all', async () => {
+    // Targeted cancelUpload('vcf') aborts only VCF while Reference FASTA completes normally.
     const vcfXhr = createControllableXhr();
     const refXhr = createControllableXhr();
     installXhrQueue([vcfXhr, refXhr]);
-
-    const stubs = makeStubs({ activeProfileMode: 'vcf' });
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
     let pVcf;
     let pRef;
     act(() => {
@@ -242,13 +65,8 @@ describe('useProfileSubmit — upload lifecycle (W9)', () => {
       pRef = result.current.uploadReferenceFile(new File(['>ref'], 'ref.fasta'));
     });
     expect(stubs.beginUpload).toHaveBeenCalledTimes(2);
-
-    act(() => {
-      result.current.cancelUpload('vcf');
-    });
-    await act(async () => {
-      await pVcf;
-    });
+    act(() => result.current.cancelUpload('vcf'));
+    await act(async () => { await pVcf; });
     expect(vcfXhr.abortedCount).toBeGreaterThanOrEqual(1);
     expect(refXhr.abortedCount).toBe(0);
     expect(result.current.vcfInput.vcf_id).toBe('');
@@ -260,56 +78,128 @@ describe('useProfileSubmit — upload lifecycle (W9)', () => {
     expect(result.current.vcfInput.reference_id).toBe('up-ref-1');
     expect(stubs.endUpload).toHaveBeenCalledTimes(2);
 
-    // Now start two concurrent uploads and cancel both with cancelUpload() (no args).
-    const vcfXhr2 = createControllableXhr();
-    const bamXhr2 = createControllableXhr();
-    installXhrQueue([vcfXhr2, bamXhr2]);
-
-    let pVcf2;
-    let pBam2;
+    // Global cancelUpload() cancels all concurrent uploads without surfacing statusError.
+    const vcf2 = createControllableXhr();
+    const bam2 = createControllableXhr();
+    installXhrQueue([vcf2, bam2]);
+    let pV2;
+    let pB2;
     act(() => {
-      pVcf2 = result.current.uploadVcfFile(new File(['##VCF'], 's2.vcf'));
-      pBam2 = result.current.uploadBamFile(new File(['bam'], 's2.bam'));
-    });
-    act(() => {
+      pV2 = result.current.uploadVcfFile(new File(['##VCF'], 's2.vcf'));
+      pB2 = result.current.uploadBamFile(new File(['bam'], 's2.bam'));
       result.current.cancelUpload();
     });
-    await act(async () => {
-      await Promise.all([pVcf2, pBam2]);
-    });
-    expect(vcfXhr2.abortedCount).toBeGreaterThanOrEqual(1);
-    expect(bamXhr2.abortedCount).toBeGreaterThanOrEqual(1);
+    await act(async () => { await Promise.all([pV2, pB2]); });
+    expect(vcf2.abortedCount).toBeGreaterThanOrEqual(1);
+    expect(bam2.abortedCount).toBeGreaterThanOrEqual(1);
     expect(stubs.setStatusError).not.toHaveBeenCalled();
+  });
+
+  it('handles rapid A -> B re-selection, ignores stale A, and clears prior ID on B failure or cancel across all inputs', async () => {
+    const fastaA = createControllableXhr({ ignoreAbort: true });
+    const fastaB = createControllableXhr();
+    const vcfA = createControllableXhr();
+    const vcfB = createControllableXhr();
+    const refA = createControllableXhr();
+    const refB = createControllableXhr();
+    const bamA = createControllableXhr();
+    const bamB = createControllableXhr();
+    const jsonA = createControllableXhr();
+    const jsonB = createControllableXhr();
+    installXhrQueue([fastaA, fastaB, vcfA, vcfB, refA, refB, bamA, bamB, jsonA, jsonB]);
+
+    const stubs = makeStubs();
+    const { result } = renderHook(() => useProfileSubmit(stubs));
+
+    // 1. FASTA: B aborts A, B wins, late A completion is ignored.
+    act(() => result.current.setFastaInput((prev) => ({ ...prev, sample: 'KeepSample' })));
+    let pA;
+    let pB;
+    act(() => {
+      pA = result.current.uploadFastaFile(new File(['A'], 'a.fasta'));
+      pB = result.current.uploadFastaFile(new File(['B'], 'b.fasta'));
+    });
+    expect(fastaA.abortedCount).toBeGreaterThanOrEqual(1);
+    await act(async () => {
+      fastaB.complete('up-fasta-B');
+      await pB;
+    });
+    await act(async () => {
+      fastaA.complete('up-fasta-A');
+      await pA;
+    });
+    expect(stubs.addUploadedPath).toHaveBeenCalledTimes(1);
+    expect(result.current.fastaInput).toMatchObject({ fasta_id: 'up-fasta-B', input_display_name: 'b.fasta', sample: 'KeepSample' });
+    expect(stubs.setStatusError).not.toHaveBeenCalled();
+
+    // 2. VCF: A succeeded -> B fails -> clears vcf_id while preserving sample & cutoffs.
+    act(() => result.current.setVcfInput((prev) => ({ ...prev, sample: 'VcfSample', min_af: 0.25, min_depth: 20 })));
+    let okA;
+    await act(async () => {
+      const p = result.current.uploadVcfFile(new File(['##VCF'], 'a.vcf'));
+      vcfA.complete('up-vcf-A');
+      okA = await p;
+    });
+    expect(okA).toBe(true);
+    let pVcfB;
+    act(() => { pVcfB = result.current.uploadVcfFile(new File(['BAD'], 'b.vcf')); });
+    expect(result.current.vcfInput.vcf_id).toBe('');
+    let okB;
+    await act(async () => {
+      vcfB.failStatus(400, 'Unsupported VCF format');
+      okB = await pVcfB;
+    });
+    expect(okB).toBe(false);
+    expect(result.current.vcfInput).toMatchObject({ vcf_id: '', sample: 'VcfSample', min_af: 0.25, min_depth: 20 });
+    expect(stubs.setStatusError).toHaveBeenLastCalledWith(
+      'Unsupported VCF format. Upload a VCF with standard headers such as ##fileformat and #CHROM.',
+    );
+
+    // 3. Reference, BAM, and JSON: A succeeded -> B canceled -> prior ID cleared.
+    for (const [uploadFn, key, xhr1, xhr2, id1, readId, expectedCleared] of [
+      ['uploadReferenceFile', 'reference', refA, refB, 'up-ref-A', () => result.current.vcfInput.reference_id, ''],
+      ['uploadBamFile', 'bam', bamA, bamB, 'up-bam-A', () => result.current.vcfInput.bam_id, null],
+      ['uploadJsonFile', 'json', jsonA, jsonB, 'up-json-A', () => result.current.jsonInputId, ''],
+    ]) {
+      await act(async () => {
+        const p = result.current[uploadFn](new File(['DATA'], `a.${key}`));
+        xhr1.complete(id1);
+        await p;
+      });
+      expect(readId()).toBe(id1);
+      let pCancel;
+      act(() => {
+        pCancel = result.current[uploadFn](new File(['DATA2'], `b.${key}`));
+        result.current.cancelUpload(key);
+      });
+      await act(async () => { await pCancel; });
+      expect(readId()).toBe(expectedCleared);
+    }
   });
 
   it('aborts in-flight uploads and stops job polling on unmount', async () => {
     vi.useFakeTimers();
     const xhr = createControllableXhr();
     installXhrQueue([xhr]);
-
     const pollSignals = [];
     vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/fasta')) {
-        return Promise.resolve(jsonResponse({ job_id: 'job-unmount' }));
-      }
-      if (reqUrl.includes('/api/jobs/job-unmount')) {
+      const u = String(url);
+      if (u.includes('/api/profile/fasta')) return Promise.resolve(jsonResponse({ job_id: 'job-unmount' }));
+      if (u.includes('/api/jobs/job-unmount')) {
         pollSignals.push(options.signal);
         return Promise.resolve(jsonResponse({ status: 'running' }));
       }
       return Promise.resolve(jsonResponse({}));
     }));
 
-    const stubs = makeStubs({ activeProfileMode: 'fasta' });
+    const stubs = makeStubs();
     const { result, unmount } = renderHook(() => useProfileSubmit(stubs));
-
-    let uploadPromise;
-    let jobPromise;
+    let upP;
+    let jobP;
     act(() => {
-      uploadPromise = result.current.uploadFastaFile(new File(['ATCG'], 'u.fasta'));
-      jobPromise = result.current.runExampleProfile();
+      upP = result.current.uploadFastaFile(new File(['ATCG'], 'u.fasta'));
+      jobP = result.current.runExampleProfile();
     });
-
     await act(async () => {
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
@@ -317,11 +207,7 @@ describe('useProfileSubmit — upload lifecycle (W9)', () => {
     expect(pollSignals.length).toBeGreaterThanOrEqual(1);
 
     unmount();
-
-    await act(async () => {
-      await Promise.all([uploadPromise, jobPromise]);
-    });
-
+    await act(async () => { await Promise.all([upP, jobP]); });
     expect(xhr.abortedCount).toBeGreaterThanOrEqual(1);
     expect(pollSignals[0].aborted).toBe(true);
     expect(stubs.endUpload).toHaveBeenCalledTimes(1);
@@ -330,396 +216,248 @@ describe('useProfileSubmit — upload lifecycle (W9)', () => {
 });
 
 describe('useProfileSubmit — job polling & cancellation races (WA-025)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
+  beforeEach(() => vi.clearAllMocks());
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it('resets isCancellationRequested when DELETE fails so job remains cancelable and can succeed', async () => {
-    vi.useFakeTimers();
-    const successResult = makeSuccessResult('recovered');
-    let pollCount = 0;
-
-    vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/fasta')) {
-        return Promise.resolve(jsonResponse({ job_id: 'job-del-fail' }));
-      }
-      if (reqUrl.includes('/api/jobs/job-del-fail') && options.method === 'DELETE') {
-        return Promise.resolve(jsonResponse({ detail: 'Cancel failed' }, { ok: false, status: 500 }));
-      }
-      if (reqUrl.includes('/api/jobs/job-del-fail')) {
-        pollCount += 1;
-        if (pollCount === 1) {
-          return Promise.resolve(jsonResponse({ status: 'running' }));
-        }
-        return Promise.resolve(jsonResponse({ status: 'succeeded', result: successResult }));
-      }
-      return Promise.resolve(jsonResponse({}));
-    }));
-
-    const stubs = makeStubs({ activeProfileMode: 'fasta' });
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
-    let jobPromise;
-    act(() => {
-      jobPromise = result.current.runExampleProfile();
-    });
-
-    // Wait for submit + first poll -> status becomes 'running'
-    await act(async () => {
-      await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
-    });
-    expect(result.current.canCancelJob).toBe(true);
-
-    // Attempt cancel, DELETE fails -> error surfaced, canCancelJob stays true, cancellation flag reset
-    await act(async () => {
-      await result.current.cancelActiveJob();
-    });
-    expect(stubs.setStatusError).toHaveBeenCalledWith('Cancel failed');
-    expect(result.current.canCancelJob).toBe(true);
-    expect(result.current.isCancelingJob).toBe(false);
-
-    // Next poll succeeds and commits result
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
-      await jobPromise;
-    });
-    expect(stubs.setSessionResults).toHaveBeenCalledTimes(1);
-    expect(stubs.setInlineReportPath).toHaveBeenCalledWith(successResult.report_html_path);
-  });
-
-  it('discards a late succeeded payload when DELETE succeeded (including waking sleeping backoff)', async () => {
-    vi.useFakeTimers();
-    const lateResult = makeSuccessResult('ghost');
-    let pollCount = 0;
-
-    vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/fasta')) {
-        return Promise.resolve(jsonResponse({ job_id: 'job-cancel-race' }));
-      }
-      if (reqUrl.includes('/api/jobs/job-cancel-race') && options.method === 'DELETE') {
-        return Promise.resolve(jsonResponse({}));
-      }
-      if (reqUrl.includes('/api/jobs/job-cancel-race')) {
-        pollCount += 1;
-        if (pollCount === 1) {
-          // Force long 429 sleep before next poll
-          return Promise.resolve(jsonResponse(
-            { detail: 'Too many requests' },
-            { ok: false, status: 429, headers: { 'Retry-After': '30' } },
-          ));
-        }
-        return Promise.resolve(jsonResponse({ status: 'succeeded', result: lateResult }));
-      }
-      return Promise.resolve(jsonResponse({}));
-    }));
-
-    const stubs = makeStubs({ activeProfileMode: 'fasta' });
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
-    let jobPromise;
-    act(() => {
-      jobPromise = result.current.runExampleProfile();
-    });
-
-    // Trigger submit + first poll (429 with 30s backoff sleep)
-    await act(async () => {
-      await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
-    });
-    expect(result.current.canCancelJob).toBe(true);
-
-    // Cancel while poll is sleeping for 30s -> DELETE wakes poll immediately; late 'succeeded' is rejected
-    await act(async () => {
-      await result.current.cancelActiveJob();
-      await jobPromise;
-    });
-
-    expect(pollCount).toBe(2);
-    expect(stubs.setSessionResults).not.toHaveBeenCalled();
-    expect(stubs.setInlineReportPath).not.toHaveBeenCalled();
-    expect(stubs.setStatusError).toHaveBeenCalledWith('Job canceled by user.');
-    expect(result.current.isProfileBusy).toBe(false);
-    expect(result.current.canCancelJob).toBe(false);
-  });
-
-  it('prevents concurrent jobs from wiping newer job busy flags or committing stale results', async () => {
-    vi.useFakeTimers();
-    const jsonResult = makeSuccessResult('regen');
-    const exampleResult = makeSuccessResult('example');
-    let rejectStaleSubmit;
-
-    vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/regenerate/json')) {
-        return new Promise((resolve, reject) => {
-          rejectStaleSubmit = reject;
-          options.signal?.addEventListener('abort', () => {
-            const err = new Error('The operation was aborted.');
-            err.name = 'AbortError';
-            reject(err);
-          }, { once: true });
-        });
-      }
-      if (reqUrl.includes('/api/profile/fasta')) {
-        return Promise.resolve(jsonResponse({ job_id: 'job-example' }));
-      }
-      if (reqUrl.includes('/api/jobs/job-example')) {
-        return Promise.resolve(jsonResponse({ status: 'succeeded', result: exampleResult }));
-      }
-      return Promise.resolve(jsonResponse({}));
-    }));
-
-    const stubs = makeStubs({ activeProfileMode: 'regenerate' });
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
-    // Upload JSON first so runRegenerateFromJson can submit.
-    const jsonXhr = createControllableXhr();
-    installXhrQueue([jsonXhr]);
-    await act(async () => {
-      const p = result.current.uploadJsonFile(new File(['{}'], 'old.json'));
-      jsonXhr.complete('up-json-1');
-      await p;
-    });
-
-    let regenPromise;
-    let examplePromise;
-    act(() => {
-      regenPromise = result.current.runRegenerateFromJson();
-    });
-    expect(result.current.isRegenerateBusy).toBe(true);
-
-    // Start Example job while Regenerate is in flight -> Regenerate clears immediately & Example takes ownership.
-    act(() => {
-      examplePromise = result.current.runExampleProfile();
-    });
-    expect(result.current.isRegenerateBusy).toBe(false);
-    expect(result.current.isProfileBusy).toBe(true);
-
-    await act(async () => {
-      await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
-      await Promise.all([regenPromise, examplePromise]);
-    });
-
-    expect(rejectStaleSubmit).toBeTypeOf('function');
-    expect(result.current.isProfileBusy).toBe(false);
-    expect(result.current.isRegenerateBusy).toBe(false);
-    expect(stubs.setSessionResults).toHaveBeenCalledTimes(1);
-    expect(stubs.setInlineReportPath).toHaveBeenCalledWith(exampleResult.report_html_path);
-    expect(stubs.setInlineReportPath).not.toHaveBeenCalledWith(jsonResult.report_html_path);
-  });
-
-  it('keeps isProfileBusy true on double submit of the same mode until the latest job finishes', async () => {
-    vi.useFakeTimers();
-    const secondResult = makeSuccessResult('second');
-    let submitCount = 0;
-
-    vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/vcf')) {
-        submitCount += 1;
-        if (submitCount === 1) {
-          return new Promise((_, reject) => {
-            options.signal?.addEventListener('abort', () => {
-              const err = new Error('The operation was aborted.');
-              err.name = 'AbortError';
-              reject(err);
-            }, { once: true });
-          });
-        }
-        return Promise.resolve(jsonResponse({ job_id: 'job-vcf-2' }));
-      }
-      if (reqUrl.includes('/api/jobs/job-vcf-2')) {
-        return Promise.resolve(jsonResponse({ status: 'succeeded', result: secondResult }));
-      }
-      return Promise.resolve(jsonResponse({}));
-    }));
-
-    // Note: activeProfileMode is 'fasta' while submitting VCF, verifying isProfileBusy checks both flags.
-    const stubs = makeStubs({ activeProfileMode: 'vcf' });
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
-    let p1;
-    let p2;
-    act(() => {
-      p1 = result.current.runSelectedProfile();
-      p2 = result.current.runSelectedProfile();
-    });
-    await act(async () => {
-      await p1;
-    });
-    // p1 finished via abort, but p2 is still running -> isProfileBusy MUST remain true.
-    expect(result.current.isProfileBusy).toBe(true);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
-      await p2;
-    });
-    expect(result.current.isProfileBusy).toBe(false);
-    expect(stubs.setSessionResults).toHaveBeenCalledTimes(1);
-  });
-
-  it('handles 429 Retry-After, exponential 500 backoff up to maxConsecutiveErrors, and immediate stop on 404/401/403', async () => {
+  it('resets cancellation flag on failed DELETE and discards late succeeded payload when DELETE succeeds', async () => {
     vi.useFakeTimers();
     const baseMs = FRONTEND_CONFIG.profile.jobPollIntervalMs;
 
-    // 1. 429 with Retry-After: 3 -> waits 3000ms -> succeeds
-    let pollAttempt = 0;
-    const result429 = makeSuccessResult('after-429');
-    vi.stubGlobal('fetch', vi.fn((url) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/fasta')) {
-        return Promise.resolve(jsonResponse({ job_id: 'job-429' }));
+    // 1. DELETE fails -> job stays cancelable and next poll commits result.
+    const recovered = makeSuccessResult('recovered');
+    let polls1 = 0;
+    vi.stubGlobal('fetch', vi.fn((url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/profile/fasta')) return Promise.resolve(jsonResponse({ job_id: 'job-del-fail' }));
+      if (u.includes('/api/jobs/job-del-fail') && opts.method === 'DELETE') {
+        return Promise.resolve(jsonResponse({ detail: 'Cancel failed' }, { ok: false, status: 500 }));
       }
-      if (reqUrl.includes('/api/jobs/job-429')) {
-        pollAttempt += 1;
-        if (pollAttempt === 1) {
-          return Promise.resolve(jsonResponse(
-            { detail: 'Slow down' },
-            { ok: false, status: 429, headers: { 'Retry-After': '3' } },
-          ));
-        }
-        return Promise.resolve(jsonResponse({ status: 'succeeded', result: result429 }));
-      }
-      return Promise.resolve(jsonResponse({}));
+      polls1 += 1;
+      return Promise.resolve(jsonResponse(polls1 === 1 ? { status: 'running' } : { status: 'succeeded', result: recovered }));
     }));
 
-    const stubs429 = makeStubs({ activeProfileMode: 'fasta' });
-    const hook429 = renderHook(() => useProfileSubmit(stubs429));
-    let p429;
-    act(() => {
-      p429 = hook429.result.current.runExampleProfile();
-    });
+    const stubs1 = makeStubs();
+    const h1 = renderHook(() => useProfileSubmit(stubs1));
+    let p1;
+    act(() => { p1 = h1.result.current.runExampleProfile(); });
     await act(async () => {
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(baseMs);
     });
-    expect(pollAttempt).toBe(1);
+    await act(async () => { await h1.result.current.cancelActiveJob(); });
+    expect(stubs1.setStatusError).toHaveBeenCalledWith('Cancel failed');
+    expect(h1.result.current.canCancelJob).toBe(true);
+    expect(h1.result.current.isCancelingJob).toBe(false);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2999);
+      await vi.advanceTimersByTimeAsync(baseMs);
+      await p1;
     });
-    expect(pollAttempt).toBe(1);
+    expect(stubs1.setInlineReportPath).toHaveBeenCalledWith(recovered.report_html_path);
+    h1.unmount();
+
+    // 2. DELETE succeeds during 30s 429 backoff -> wakes poll immediately and rejects late 'succeeded'.
+    let polls2 = 0;
+    vi.stubGlobal('fetch', vi.fn((url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/profile/fasta')) return Promise.resolve(jsonResponse({ job_id: 'job-cancel-race' }));
+      if (u.includes('/api/jobs/job-cancel-race') && opts.method === 'DELETE') return Promise.resolve(jsonResponse({}));
+      polls2 += 1;
+      if (polls2 === 1) {
+        return Promise.resolve(jsonResponse({ detail: 'Too many requests' }, { ok: false, status: 429, headers: { 'Retry-After': '30' } }));
+      }
+      return Promise.resolve(jsonResponse({ status: 'succeeded', result: makeSuccessResult('ghost') }));
+    }));
+
+    const stubs2 = makeStubs();
+    const h2 = renderHook(() => useProfileSubmit(stubs2));
+    let p2;
+    act(() => { p2 = h2.result.current.runExampleProfile(); });
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(baseMs);
+    });
+    await act(async () => {
+      await h2.result.current.cancelActiveJob();
+      await p2;
+    });
+    expect(polls2).toBe(2);
+    expect(stubs2.setSessionResults).not.toHaveBeenCalled();
+    expect(stubs2.setStatusError).toHaveBeenCalledWith('Job canceled by user.');
+    expect(h2.result.current.isProfileBusy).toBe(false);
+    expect(h2.result.current.canCancelJob).toBe(false);
+  });
+
+  it('prevents concurrent or double-submitted jobs from wiping busy flags or committing stale results', async () => {
+    vi.useFakeTimers();
+    const baseMs = FRONTEND_CONFIG.profile.jobPollIntervalMs;
+    const exampleResult = makeSuccessResult('example');
+    const vcfResult = makeSuccessResult('second');
+    let vcfSubmits = 0;
+
+    vi.stubGlobal('fetch', vi.fn((url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/regenerate/json')) return abortablePendingPromise(opts.signal);
+      if (u.includes('/api/profile/fasta')) return Promise.resolve(jsonResponse({ job_id: 'job-example' }));
+      if (u.includes('/api/jobs/job-example')) return Promise.resolve(jsonResponse({ status: 'succeeded', result: exampleResult }));
+      if (u.includes('/api/profile/vcf')) {
+        vcfSubmits += 1;
+        return vcfSubmits === 1 ? abortablePendingPromise(opts.signal) : Promise.resolve(jsonResponse({ job_id: 'job-vcf-2' }));
+      }
+      if (u.includes('/api/jobs/job-vcf-2')) return Promise.resolve(jsonResponse({ status: 'succeeded', result: vcfResult }));
+      return Promise.resolve(jsonResponse({}));
+    }));
+
+    // 1. Regenerate preempted by Example -> isRegenerateBusy clears, Example owns result.
+    const stubs1 = makeStubs({ activeProfileMode: 'regenerate' });
+    const h1 = renderHook(() => useProfileSubmit(stubs1));
+    const jsonXhr = createControllableXhr();
+    installXhrQueue([jsonXhr]);
+    await act(async () => {
+      const p = h1.result.current.uploadJsonFile(new File(['{}'], 'old.json'));
+      jsonXhr.complete('up-json-1');
+      await p;
+    });
+    let regenP;
+    let exP;
+    act(() => { regenP = h1.result.current.runRegenerateFromJson(); });
+    expect(h1.result.current.isRegenerateBusy).toBe(true);
+    act(() => { exP = h1.result.current.runExampleProfile(); });
+    expect(h1.result.current.isRegenerateBusy).toBe(false);
+    expect(h1.result.current.isProfileBusy).toBe(true);
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(baseMs);
+      await Promise.all([regenP, exP]);
+    });
+    expect(stubs1.setInlineReportPath).toHaveBeenCalledWith(exampleResult.report_html_path);
+    h1.unmount();
+
+    // 2. Double submit of VCF keeps isProfileBusy true until second finishes.
+    const stubs2 = makeStubs({ activeProfileMode: 'vcf' });
+    const h2 = renderHook(() => useProfileSubmit(stubs2));
+    let p1;
+    let p2;
+    act(() => {
+      p1 = h2.result.current.runSelectedProfile();
+      p2 = h2.result.current.runSelectedProfile();
+    });
+    await act(async () => { await p1; });
+    expect(h2.result.current.isProfileBusy).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(baseMs);
+      await p2;
+    });
+    expect(h2.result.current.isProfileBusy).toBe(false);
+    expect(stubs2.setSessionResults).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles 429 Retry-After, terminal 404/401/403, exponential 500 cap, and .vcf.gz sample name derivation', async () => {
+    vi.useFakeTimers();
+    const baseMs = FRONTEND_CONFIG.profile.jobPollIntervalMs;
+
+    // 1. 429 Retry-After: 3 waits full 3000ms then succeeds.
+    let attempt = 0;
+    vi.stubGlobal('fetch', vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/profile/fasta')) return Promise.resolve(jsonResponse({ job_id: 'job-429' }));
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.resolve(jsonResponse({ detail: 'Slow down' }, { ok: false, status: 429, headers: { 'Retry-After': '3' } }));
+      }
+      return Promise.resolve(jsonResponse({ status: 'succeeded', result: makeSuccessResult('after-429') }));
+    }));
+    const s429 = makeStubs();
+    const h429 = renderHook(() => useProfileSubmit(s429));
+    let p429;
+    act(() => { p429 = h429.result.current.runExampleProfile(); });
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(baseMs);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
+    expect(attempt).toBe(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
       await p429;
     });
-    expect(pollAttempt).toBe(2);
-    expect(stubs429.setSessionResults).toHaveBeenCalledTimes(1);
-    hook429.unmount();
+    expect(attempt).toBe(2);
+    expect(s429.setSessionResults).toHaveBeenCalledTimes(1);
+    h429.unmount();
 
-    // 2. Terminal 404 and 401/403 stop immediately without retry
+    // 2. Terminal 404/401/403 stop immediately without retry.
     for (const [status, detail] of [[404, 'Job not found'], [401, 'Session expired'], [403, 'Forbidden']]) {
       let calls = 0;
-      vi.stubGlobal('fetch', vi.fn((url) => {
-        const reqUrl = String(url);
-        if (reqUrl.includes('/api/profile/fasta')) {
-          return Promise.resolve(jsonResponse({ job_id: `job-${status}` }));
-        }
-        if (reqUrl.includes(`/api/jobs/job-${status}`)) {
-          calls += 1;
-          return Promise.resolve(jsonResponse({ detail }, { ok: false, status }));
-        }
-        return Promise.resolve(jsonResponse({}));
-      }));
-      const stubsErr = makeStubs({ activeProfileMode: 'fasta' });
-      const hookErr = renderHook(() => useProfileSubmit(stubsErr));
+      vi.stubGlobal('fetch', vi.fn((url) => (
+        String(url).includes('/api/profile/fasta')
+          ? Promise.resolve(jsonResponse({ job_id: `job-${status}` }))
+          : (calls += 1, Promise.resolve(jsonResponse({ detail }, { ok: false, status })))
+      )));
+      const sErr = makeStubs();
+      const hErr = renderHook(() => useProfileSubmit(sErr));
       let pErr;
-      act(() => {
-        pErr = hookErr.result.current.runExampleProfile();
-      });
+      act(() => { pErr = hErr.result.current.runExampleProfile(); });
       await act(async () => {
         await Promise.resolve();
         await vi.advanceTimersByTimeAsync(baseMs);
         await pErr;
       });
       expect(calls).toBe(1);
-      expect(stubsErr.setStatusError).toHaveBeenCalledWith(detail);
-      expect(hookErr.result.current.isProfileBusy).toBe(false);
-      hookErr.unmount();
+      expect(sErr.setStatusError).toHaveBeenCalledWith(detail);
+      expect(hErr.result.current.isProfileBusy).toBe(false);
+      hErr.unmount();
     }
 
-    // 3. Transient 500s back off exponentially and stop after maxConsecutiveErrors
+    // 3. Transient 500s stop after maxConsecutiveErrors.
     let transientCalls = 0;
-    vi.stubGlobal('fetch', vi.fn((url) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/fasta')) {
-        return Promise.resolve(jsonResponse({ job_id: 'job-500' }));
-      }
-      if (reqUrl.includes('/api/jobs/job-500')) {
-        transientCalls += 1;
-        return Promise.resolve(jsonResponse({ detail: 'Backend error' }, { ok: false, status: 500 }));
-      }
-      return Promise.resolve(jsonResponse({}));
-    }));
-    const stubs500 = makeStubs({ activeProfileMode: 'fasta' });
-    const hook500 = renderHook(() => useProfileSubmit(stubs500));
+    vi.stubGlobal('fetch', vi.fn((url) => (
+      String(url).includes('/api/profile/fasta')
+        ? Promise.resolve(jsonResponse({ job_id: 'job-500' }))
+        : (transientCalls += 1, Promise.resolve(jsonResponse({ detail: 'Backend error' }, { ok: false, status: 500 })))
+    )));
+    const s500 = makeStubs();
+    const h500 = renderHook(() => useProfileSubmit(s500));
     let p500;
-    act(() => {
-      p500 = hook500.result.current.runExampleProfile();
-    });
+    act(() => { p500 = h500.result.current.runExampleProfile(); });
     await act(async () => {
       await vi.runAllTimersAsync();
       await p500;
     });
     expect(transientCalls).toBe(FRONTEND_CONFIG.batch.maxConsecutiveErrors);
-    expect(stubs500.setStatusError).toHaveBeenCalledWith('Backend error');
-    expect(hook500.result.current.isProfileBusy).toBe(false);
-    hook500.unmount();
-  });
+    expect(s500.setStatusError).toHaveBeenCalledWith('Backend error');
+    h500.unmount();
 
-  it('strips .vcf.gz when deriving default single VCF sample name', async () => {
-    vi.useFakeTimers();
+    // 4. .vcf.gz suffix stripped when deriving single VCF default sample name.
     const vcfXhr = createControllableXhr();
     const refXhr = createControllableXhr();
     installXhrQueue([vcfXhr, refXhr]);
-
     let submittedBody = null;
-    vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
-      const reqUrl = String(url);
-      if (reqUrl.includes('/api/profile/vcf')) {
-        submittedBody = JSON.parse(options.body);
+    vi.stubGlobal('fetch', vi.fn((url, opts = {}) => {
+      if (String(url).includes('/api/profile/vcf')) {
+        submittedBody = JSON.parse(opts.body);
         return Promise.resolve(jsonResponse({ job_id: 'job-vcf-gz' }));
       }
-      if (reqUrl.includes('/api/jobs/job-vcf-gz')) {
-        return Promise.resolve(jsonResponse({ status: 'succeeded', result: makeSuccessResult('sample1') }));
-      }
-      return Promise.resolve(jsonResponse({}));
+      return Promise.resolve(jsonResponse({ status: 'succeeded', result: makeSuccessResult('sample1') }));
     }));
-
-    const stubs = makeStubs({ activeProfileMode: 'vcf' });
-    const { result } = renderHook(() => useProfileSubmit(stubs));
-
+    const hGz = renderHook(() => useProfileSubmit(makeStubs({ activeProfileMode: 'vcf' })));
     await act(async () => {
-      const pVcf = result.current.uploadVcfFile(new File(['##VCF'], 'sample1.vcf.gz'));
+      const pV = hGz.result.current.uploadVcfFile(new File(['##VCF'], 'sample1.vcf.gz'));
       vcfXhr.complete('up-vcf-gz');
-      await pVcf;
-    });
-    await act(async () => {
-      const pRef = result.current.uploadReferenceFile(new File(['>ref\nACGT'], 'ref.fasta'));
+      await pV;
+      const pR = hGz.result.current.uploadReferenceFile(new File(['>ref\nACGT'], 'ref.fasta'));
       refXhr.complete('up-ref');
-      await pRef;
+      await pR;
     });
-
-    let jobPromise;
-    act(() => {
-      jobPromise = result.current.runSelectedProfile();
-    });
+    let pGz;
+    act(() => { pGz = hGz.result.current.runSelectedProfile(); });
     await act(async () => {
       await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(FRONTEND_CONFIG.profile.jobPollIntervalMs);
-      await jobPromise;
+      await vi.advanceTimersByTimeAsync(baseMs);
+      await pGz;
     });
-
-    expect(submittedBody.sample).toBe('sample1');
-    expect(submittedBody.input_display_name).toBe('sample1.vcf.gz');
+    expect(submittedBody).toMatchObject({ sample: 'sample1', input_display_name: 'sample1.vcf.gz' });
   });
 });

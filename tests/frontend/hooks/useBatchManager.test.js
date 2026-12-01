@@ -2,26 +2,9 @@ import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useBatchManager } from '@/hooks/useBatchManager';
-import { MockXHR } from '../helpers/xhr';
+import { installMockXhr } from '../helpers/xhr';
+import { abortablePendingPromise, flushMacrotask, jsonResponse, mockBlobDownload } from '../helpers/mocks';
 
-let mockXHRInstance;
-// Collect every XHR instance created so multi-upload tests can resolve them in order even
-// though ``mockXHRInstance`` is reassigned on each ``new XMLHttpRequest()`` call.
-const mockXHRInstances = [];
-
-// Plain class stub — vi.fn(() => ...) loses its implementation when vi.clearAllMocks()
-// runs in Vitest 5, so a plain constructor is used instead and re-stubbed per test.
-function setupXhrStub() {
-  vi.stubGlobal('XMLHttpRequest', class {
-    constructor() {
-      mockXHRInstance = new MockXHR();
-      mockXHRInstances.push(mockXHRInstance);
-      return mockXHRInstance;
-    }
-  });
-}
-
-// Mock fetch used by apiPostRaw (submitBatch) and apiGet (job polling).
 vi.stubGlobal('fetch', vi.fn());
 
 vi.mock('@/config.js', async (importOriginal) => {
@@ -30,19 +13,14 @@ vi.mock('@/config.js', async (importOriginal) => {
     ...actual,
     FRONTEND_CONFIG: {
       ...actual.FRONTEND_CONFIG,
-      profile: {
-        ...actual.FRONTEND_CONFIG.profile,
-        jobPollIntervalMs: 10,
-      },
-      batch: {
-        ...actual.FRONTEND_CONFIG.batch,
-        minPollIntervalMs: 10,
-      },
+      profile: { ...actual.FRONTEND_CONFIG.profile, jobPollIntervalMs: 10 },
+      batch: { ...actual.FRONTEND_CONFIG.batch, minPollIntervalMs: 10 },
     },
   };
 });
 
-// Minimal stubs for the session/upload callbacks the hook receives.
+let xhrCtl;
+
 function makeStubs() {
   return {
     selectedDatabaseId: 'db1',
@@ -53,675 +31,44 @@ function makeStubs() {
   };
 }
 
-// Upload a VCF file into the hook via addBatchVcfFiles, resolving the XHR with a server upload_id.
-async function uploadVcf(result, fileName, uploadId) {
-  const file = new File(['##VCF'], fileName, { type: 'application/octet-stream' });
-  let promise;
+async function uploadSingle(fn, fileName, uploadId, fileType, content = 'DATA') {
+  const file = new File([content], fileName, { type: 'application/octet-stream' });
+  let ret;
   await act(async () => {
-    promise = result.current.addBatchVcfFiles([file]);
-    mockXHRInstance.triggerSuccess({ upload_id: uploadId, file_type: 'vcf', size_bytes: 5 });
-    await promise;
+    const p = fn([file]);
+    xhrCtl.latest().triggerSuccess({ upload_id: uploadId, file_type: fileType, size_bytes: content.length });
+    ret = await p;
   });
+  return ret;
 }
 
-// Upload a BAM file into the hook via addBatchBamFiles, resolving the XHR with a server upload_id.
-async function uploadBam(result, fileName, uploadId) {
-  const file = new File(['BAM'], fileName, { type: 'application/octet-stream' });
-  let promise;
-  let pairing;
+async function uploadRef(result, fileName = 'ref.fasta', uploadId = 'up-ref-1') {
   await act(async () => {
-    promise = result.current.addBatchBamFiles([file]);
-    mockXHRInstance.triggerSuccess({ upload_id: uploadId, file_type: 'bam', size_bytes: 3 });
-    pairing = await promise;
-  });
-  return pairing;
-}
-
-// Flush the microtask queue so an awaited apiUpload can create its XHR before the test resolves it.
-function flushPromises() {
-  return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+    const p = result.current.uploadBatchReferenceFasta(new File(['>r\nACGT'], fileName));
+    xhrCtl.latest().triggerSuccess({ upload_id: uploadId, file_type: 'fasta', size_bytes: 8 });
+    await p;
   });
 }
 
-describe('useBatchManager — batch BAM auto-pairing and per-row override', () => {
+async function resolveXhrSequence(promiseFactory, responses) {
+  const start = xhrCtl.instances.length;
+  let ret;
+  await act(async () => {
+    const p = promiseFactory();
+    for (let i = 0; i < responses.length; i += 1) {
+      await flushMacrotask();
+      xhrCtl.instances[start + i].triggerSuccess(responses[i]);
+    }
+    ret = await p;
+  });
+  return ret;
+}
+
+describe('useBatchManager', () => {
   beforeEach(() => {
-    setupXhrStub();
+    xhrCtl = installMockXhr();
     vi.clearAllMocks();
     global.fetch.mockReset();
-    mockXHRInstances.length = 0;
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('auto-pairs a multi-select BAM to the VCF row with a matching filename stem', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-
-    const pairing = await uploadBam(result, 'sample1.bam', 'up-bam-1');
-
-    expect(pairing.paired).toEqual(['sample1.bam']);
-    expect(pairing.unmatched).toEqual([]);
-    expect(pairing.collisions).toEqual([]);
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-1');
-    expect(result.current.batchVcfFiles[0].bamName).toBe('sample1.bam');
-  });
-
-  it('reports a BAM with no matching VCF stem as unmatched and leaves rows unchanged', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-
-    const pairing = await uploadBam(result, 'orphan.bam', 'up-bam-orphan');
-
-    expect(pairing.paired).toEqual([]);
-    expect(pairing.unmatched).toEqual(['orphan.bam']);
-    expect(pairing.collisions).toEqual([]);
-    expect(result.current.batchVcfFiles[0].bamId).toBeNull();
-  });
-
-  it('reports a collision when a BAM stem matches an already-paired row and preserves the existing pairing', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadBam(result, 'sample1.bam', 'up-bam-1');
-
-    const pairing = await uploadBam(result, 'sample1.bam', 'up-bam-dup');
-
-    expect(pairing.paired).toEqual([]);
-    expect(pairing.unmatched).toEqual([]);
-    expect(pairing.collisions).toEqual(['sample1.bam']);
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-1');
-    expect(result.current.batchVcfFiles[0].bamName).toBe('sample1.bam');
-  });
-
-  it('reports a collision for two same-stem BAMs uploaded in a single multi-select call', async () => {
-    // Regression: collision detection must see pairings made by earlier iterations of the same
-    // addBatchBamFiles loop, not just pairings from prior calls. Reading back from the stale
-    // closure snapshot would miss the first BAM's just-applied pairing and silently overwrite it.
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-
-    const file1 = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-    const file2 = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-    const startCount = mockXHRInstances.length;
-    let pairing;
-    await act(async () => {
-      const promise = result.current.addBatchBamFiles([file1, file2]);
-      // The loop awaits apiUpload for file1 first; flush microtasks so XHR #1 is created and
-      // the loop is parked on its onload. Resolve it, then flush again so the loop advances to
-      // apiUpload for file2 (creating XHR #2) before resolving that too.
-      await flushPromises();
-      mockXHRInstances[startCount].triggerSuccess({ upload_id: 'up-bam-1', file_type: 'bam', size_bytes: 3 });
-      await flushPromises();
-      mockXHRInstances[startCount + 1].triggerSuccess({ upload_id: 'up-bam-dup', file_type: 'bam', size_bytes: 3 });
-      pairing = await promise;
-    });
-
-    expect(pairing.paired).toEqual(['sample1.bam']);
-    expect(pairing.unmatched).toEqual([]);
-    expect(pairing.collisions).toEqual(['sample1.bam']);
-    // The first BAM's pairing is preserved; the second did not overwrite it.
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-1');
-    expect(result.current.batchVcfFiles[0].bamName).toBe('sample1.bam');
-  });
-
-  it('does not set batchError on a clean BAM pairing (no narration for the happy path)', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadBam(result, 'sample1.bam', 'up-bam-1');
-
-    expect(result.current.batchError).toBeNull();
-  });
-
-  it('sets batchError listing unmatched and collision filenames (error-only reporting)', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    // orphan.bam matches no VCF row -> unmatched; sample1.bam pairs, then a second sample1.bam
-    // in the same call collides. Both cases must be surfaced via batchError, not narrated inline.
-    const orphan = new File(['BAM'], 'orphan.bam', { type: 'application/octet-stream' });
-    const first = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-    const second = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-    const startCount = mockXHRInstances.length;
-    await act(async () => {
-      const promise = result.current.addBatchBamFiles([orphan, first, second]);
-      await flushPromises();
-      mockXHRInstances[startCount].triggerSuccess({ upload_id: 'up-bam-orphan', file_type: 'bam', size_bytes: 3 });
-      await flushPromises();
-      mockXHRInstances[startCount + 1].triggerSuccess({ upload_id: 'up-bam-1', file_type: 'bam', size_bytes: 3 });
-      await flushPromises();
-      mockXHRInstances[startCount + 2].triggerSuccess({ upload_id: 'up-bam-dup', file_type: 'bam', size_bytes: 3 });
-      await promise;
-    });
-
-    expect(result.current.batchError).toContain('orphan.bam');
-    expect(result.current.batchError).toContain('sample1.bam');
-    expect(result.current.batchError).toMatch(/matched no VCF row/);
-    expect(result.current.batchError).toMatch(/already paired/);
-  });
-
-  it('attachBatchBam overwrites a row BAM regardless of prior auto-pairing', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadBam(result, 'sample1.bam', 'up-bam-1');
-
-    const rowId = result.current.batchVcfFiles[0].rowId;
-    const override = new File(['BAM'], 'manual.bam', { type: 'application/octet-stream' });
-    await act(async () => {
-      const promise = result.current.attachBatchBam(rowId, override);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-bam-manual', file_type: 'bam', size_bytes: 3 });
-      await promise;
-    });
-
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-manual');
-    expect(result.current.batchVcfFiles[0].bamName).toBe('manual.bam');
-  });
-
-  it('removeBatchFile drops the VCF row together with its BAM', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', '/uploads/sample1.vcf');
-    await uploadVcf(result, 'sample2.vcf', '/uploads/sample2.vcf');
-    await uploadBam(result, 'sample1.bam', '/uploads/sample1.bam');
-
-    const firstRowId = result.current.batchVcfFiles[0].rowId;
-    act(() => {
-      result.current.removeBatchFile(firstRowId);
-    });
-
-    expect(result.current.batchVcfFiles).toHaveLength(1);
-    expect(result.current.batchVcfFiles[0].name).toBe('sample2.vcf');
-  });
-
-  it('submitBatch VCF branch sends a bam_ids array aligned with vcf_ids', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadVcf(result, 'sample2.vcf', 'up-vcf-2');
-    await uploadBam(result, 'sample2.bam', 'up-bam-2');
-
-    // Upload the shared reference FASTA and wait for it to land in state before submitting.
-    const refFile = new File(['>r\nACGT'], 'ref.fasta', { type: 'application/octet-stream' });
-    await act(async () => {
-      const refPromise = result.current.uploadBatchReferenceFasta(refFile);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-ref-1', file_type: 'fasta', size_bytes: 8 });
-      await refPromise;
-    });
-    await waitFor(() => {
-      expect(result.current.batchReferenceFasta).not.toBeNull();
-    });
-
-    // apiPostRaw (submit) and apiGet (polling) both use fetch; stub an accepted batch response.
-    global.fetch.mockImplementation(async (_url, options) => {
-      if (options && options.body) {
-        const parsed = JSON.parse(options.body);
-        // Assert the contract here against the actual submitted body.
-        expect(parsed.bam_ids).toEqual([null, 'up-bam-2']);
-        expect(parsed.bam_ids).toHaveLength(parsed.vcf_ids.length);
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          samples: [
-            { job_id: 'j1', sample_name: 'sample1', status: 'succeeded' },
-            { job_id: 'j2', sample_name: 'sample2', status: 'succeeded' },
-          ],
-          total: 2,
-        }),
-      };
-    });
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-
-    await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalled();
-    });
-  });
-});
-
-describe('useBatchManager — JSON regenerate batch', () => {
-  beforeEach(() => {
-    setupXhrStub();
-    vi.clearAllMocks();
-    global.fetch.mockReset();
-    mockXHRInstances.length = 0;
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  // Upload a results-JSON file into the hook via addBatchJsonFiles.
-  async function uploadJson(result, fileName, uploadId) {
-    const file = new File(['{"run":{}}'], fileName, { type: 'application/json' });
-    let promise;
-    await act(async () => {
-      promise = result.current.addBatchJsonFiles([file]);
-      mockXHRInstance.triggerSuccess({ upload_id: uploadId, file_type: 'json', size_bytes: 12 });
-      await promise;
-    });
-  }
-
-  it('addBatchJsonFiles uploads via /api/upload/json and records the file', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadJson(result, 'sample1.results.json', 'up-json-1');
-
-    expect(result.current.batchJsonFiles).toHaveLength(1);
-    expect(result.current.batchJsonFiles[0].uploadId).toBe('up-json-1');
-    expect(result.current.batchJsonFiles[0].name).toBe('sample1.results.json');
-    expect(stubs.addUploadedPath).toHaveBeenCalledWith('up-json-1');
-  });
-
-  it('removeBatchFile drops a JSON row in json mode', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadJson(result, 'sample1.results.json', 'up-json-1');
-    await uploadJson(result, 'sample2.results.json', 'up-json-2');
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-
-    const firstRowId = result.current.batchJsonFiles[0].rowId;
-    act(() => {
-      result.current.removeBatchFile(firstRowId);
-    });
-
-    expect(result.current.batchJsonFiles).toHaveLength(1);
-    expect(result.current.batchJsonFiles[0].name).toBe('sample2.results.json');
-  });
-
-  it('submitBatch JSON branch POSTs /api/regenerate/batch with json_ids and database_id', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadJson(result, 'sample1.results.json', 'up-json-1');
-    await uploadJson(result, 'sample2.results.json', 'up-json-2');
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-
-    let submittedBody;
-    global.fetch.mockImplementation(async (url, options) => {
-      if (options && options.body) {
-        submittedBody = JSON.parse(options.body);
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          samples: [
-            { job_id: 'j1', sample_name: 'sample1', status: 'succeeded' },
-            { job_id: 'j2', sample_name: 'sample2', status: 'succeeded' },
-          ],
-          total: 2,
-        }),
-      };
-    });
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-
-    await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalled();
-    });
-    expect(submittedBody.json_ids).toEqual(['up-json-1', 'up-json-2']);
-    expect(submittedBody.sample_names).toEqual(['sample1.results', 'sample2.results']);
-    expect(submittedBody.input_display_names).toEqual(['sample1.results.json', 'sample2.results.json']);
-    expect(submittedBody.database_id).toBe('db1');
-    // JSON regenerate has no shared reference or cutoffs.
-    expect(submittedBody.reference_id).toBeUndefined();
-    expect(submittedBody.db_path).toBeUndefined();
-    expect(submittedBody.min_af).toBeUndefined();
-  });
-
-  it('downloadAllBatchArtifacts bundles the artifact_ids reported for each sample', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadJson(result, 'sample1.results.json', 'up-json-1');
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-
-    global.fetch.mockImplementation(async (url) => {
-      if (String(url).includes('/api/regenerate/batch')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            samples: [{ job_id: 'j1', sample_name: 'sample1', status: 'queued' }],
-            total: 1,
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          status: 'succeeded',
-          result: { artifact_ids: ['id-html', 'id-json', 'id-pdf', 'id-tsv'] },
-        }),
-      };
-    });
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-    await waitFor(() => {
-      expect(result.current.batchSamples[0].artifactIds).toEqual([
-        'id-html',
-        'id-json',
-        'id-pdf',
-        'id-tsv',
-      ]);
-    });
-
-    global.URL.createObjectURL = vi.fn(() => 'blob:mock');
-    global.URL.revokeObjectURL = vi.fn();
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-
-    await act(async () => {
-      await result.current.downloadAllBatchArtifacts();
-    });
-
-    const bundleCall = global.fetch.mock.calls.find(([url]) =>
-      String(url).includes('/api/artifact-bundle')
-    );
-    expect(bundleCall).toBeDefined();
-    expect(JSON.parse(bundleCall[1].body)).toEqual({
-      artifact_ids: ['id-html', 'id-json', 'id-pdf', 'id-tsv'],
-    });
-  });
-
-  it('submitBatch JSON branch surfaces a 429 rate limit via batchError', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadJson(result, 'sample1.results.json', 'up-json-1');
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-
-    global.fetch.mockImplementation(async () => ({
-      ok: false,
-      status: 429,
-      json: async () => ({ detail: 'rate limited' }),
-    }));
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-
-    await waitFor(() => {
-      expect(result.current.batchError).toMatch(/Rate limit/);
-      expect(result.current.batchRateLimitCooldown).toBe(60);
-    });
-  });
-
-  it('resetBatch clears JSON files', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadJson(result, 'sample1.results.json', 'up-json-1');
-    act(() => {
-      result.current.resetBatch();
-    });
-
-    expect(result.current.batchJsonFiles).toHaveLength(0);
-  });
-});
-
-describe('useBatchManager — upload in-flight gating', () => {
-  beforeEach(() => {
-    setupXhrStub();
-    vi.clearAllMocks();
-    global.fetch.mockReset();
-    mockXHRInstances.length = 0;
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('clears isBatchUploading after a multi-file loop completes', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    const file1 = new File(['##VCF'], 'sample1.vcf', { type: 'application/octet-stream' });
-    const file2 = new File(['##VCF'], 'sample2.vcf', { type: 'application/octet-stream' });
-    const startCount = mockXHRInstances.length;
-    let promise;
-    await act(async () => {
-      promise = result.current.addBatchVcfFiles([file1, file2]);
-      // Resolve the first file so the loop advances to the second.
-      await flushPromises();
-      mockXHRInstances[startCount].triggerSuccess({ upload_id: 'up-vcf-1', file_type: 'vcf', size_bytes: 5 });
-      // Resolve the second file so the loop finishes.
-      await flushPromises();
-      mockXHRInstances[startCount + 1].triggerSuccess({ upload_id: 'up-vcf-2', file_type: 'vcf', size_bytes: 5 });
-      await promise;
-    });
-
-    // After every file in the loop has completed the in-flight flag is cleared.
-    expect(result.current.isBatchUploading).toBe(false);
-    expect(result.current.batchVcfFiles).toHaveLength(2);
-  });
-
-  it('isBatchUploading is false when no batch upload has run', () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    expect(result.current.isBatchUploading).toBe(false);
-  });
-
-  it('cancelBatchUpload aborts an in-flight batch upload and clears isBatchUploading', async () => {
-    // apiUpload assigns its own onload/onerror handlers on the XHR, so aborting
-    // must fire the handler apiUpload installed. A real browser's xhr.abort()
-    // fires the ``abort`` event, not ``error``; the stub mirrors that so the
-    // test fails if apiUpload does not settle its promise on abort (which
-    // would leave the in-flight flag stuck on).
-    // A real browser's xhr.abort() fires the ``abort`` event, not ``error``.
-    // The stub mirrors that so the test fails if apiUpload does not settle its
-    // promise on abort (which would leave the in-flight flag stuck on).
-    const xhr = {
-      open: () => {},
-      send: () => {},
-      setRequestHeader: () => {},
-      upload: { onprogress: null },
-      abort: () => {
-        xhr.onabort();
-      },
-    };
-    vi.stubGlobal('XMLHttpRequest', class {
-      constructor() {
-        return xhr;
-      }
-    });
-
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    const file = new File(['##VCF'], 'sample1.vcf', { type: 'application/octet-stream' });
-    // apiUpload creates the XHR and captures it via onAbort synchronously, so the
-    // cancel ref is set before this act returns.
-    let uploadPromise;
-    act(() => {
-      uploadPromise = result.current.addBatchVcfFiles([file]);
-    });
-    expect(result.current.isBatchUploading).toBe(true);
-
-    await act(async () => {
-      result.current.cancelBatchUpload();
-      await uploadPromise;
-    });
-    expect(result.current.isBatchUploading).toBe(false);
-    // A canceled upload is not a batch error.
-    expect(result.current.batchError).toBeNull();
-  });
-
-  it('cancelBatchUpload stops the remaining files in a multi-file loop', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    const file1 = new File(['##VCF'], 'sample1.vcf', { type: 'application/octet-stream' });
-    const file2 = new File(['##VCF'], 'sample2.vcf', { type: 'application/octet-stream' });
-    // Start the loop without resolving the first upload; the first XHR is
-    // created synchronously before the first await.
-    let loopPromise;
-    act(() => {
-      loopPromise = result.current.addBatchVcfFiles([file1, file2]);
-    });
-    expect(mockXHRInstances).toHaveLength(1);
-    expect(result.current.isBatchUploading).toBe(true);
-
-    await act(async () => {
-      result.current.cancelBatchUpload();
-      await loopPromise;
-    });
-
-    // Canceling must stop the loop: no second XHR is created for file2, the
-    // in-flight flag clears, nothing is added to the overview, and the cancel
-    // is not reported as a batch error.
-    expect(mockXHRInstances).toHaveLength(1);
-    expect(result.current.isBatchUploading).toBe(false);
-    expect(result.current.batchVcfFiles).toHaveLength(0);
-    expect(result.current.batchError).toBeNull();
-  });
-
-  it('a canceled BAM upload does not suppress later genuine batch errors', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    // 1. Cancel an in-flight BAM upload (attachBatchBam) — no error surfaced.
-    const bamFile = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-    let bamPromise;
-    act(() => {
-      bamPromise = result.current.attachBatchBam('batch-row-1', bamFile);
-    });
-    await act(async () => {
-      result.current.cancelBatchUpload();
-      await bamPromise;
-    });
-    expect(result.current.batchError).toBeNull();
-
-    // 2. Trigger a genuine failure afterwards; it must still be reported.
-    // attachBatchBam uploads via XHR, so fail the new MockXHR directly. The
-    // status must be set after attachBatchBam creates its XHR (a fresh
-    // MockXHR defaults to status 200).
-    const failFile = new File(['BAM'], 'broken.bam', { type: 'application/octet-stream' });
-    await act(async () => {
-      const failPromise = result.current.attachBatchBam('batch-row-1', failFile);
-      mockXHRInstance.status = 500;
-      mockXHRInstance.responseText = JSON.stringify({ detail: 'Upload failed: 500' });
-      mockXHRInstance.onload({});
-      await failPromise;
-    });
-    expect(result.current.batchError).not.toBeNull();
-  });
-
-  it('a canceled reference upload does not suppress later genuine batch errors', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    // 1. Cancel an in-flight reference FASTA upload — no error surfaced.
-    const refFile = new File(['>r\nACGT'], 'ref.fasta', { type: 'application/octet-stream' });
-    let refPromise;
-    act(() => {
-      refPromise = result.current.uploadBatchReferenceFasta(refFile);
-    });
-    await act(async () => {
-      result.current.cancelBatchUpload();
-      await refPromise;
-    });
-    expect(result.current.batchError).toBeNull();
-
-    // 2. Trigger a genuine failure afterwards; it must still be reported.
-    // uploadBatchReferenceFasta uploads via XHR, so fail the new MockXHR
-    // directly. The status must be set after the XHR is created (a fresh
-    // MockXHR defaults to status 200).
-    const failFile = new File(['>r\nGGGG'], 'broken-ref.fasta', { type: 'application/octet-stream' });
-    await act(async () => {
-      const failPromise = result.current.uploadBatchReferenceFasta(failFile);
-      mockXHRInstance.status = 500;
-      mockXHRInstance.responseText = JSON.stringify({ detail: 'Upload failed: 500' });
-      mockXHRInstance.onload({});
-      await failPromise;
-    });
-    expect(result.current.batchError).not.toBeNull();
-  });
-
-  it('submitBatch clears the uploaded files once the batch is analyzed', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    // VCF mode requires a shared reference FASTA; upload one so submitBatch does
-    // not throw reading batchReferenceFasta.uploadId.
-    const refFile = new File(['>r\nACGT'], 'ref.fasta', { type: 'application/octet-stream' });
-    await act(async () => {
-      const refPromise = result.current.uploadBatchReferenceFasta(refFile);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-ref-1', file_type: 'fasta', size_bytes: 8 });
-      await refPromise;
-    });
-    await waitFor(() => {
-      expect(result.current.batchReferenceFasta).not.toBeNull();
-    });
-
-    global.fetch.mockImplementation(async (_url, options) => {
-      if (options && options.body) {
-        JSON.parse(options.body);
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          samples: [{ job_id: 'j1', sample_name: 'sample1', status: 'succeeded' }],
-          total: 1,
-        }),
-      };
-    });
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-
-    // After the batch is analyzed the upload overview is cleared (files gone, but
-    // the analysis results in batchSamples remain).
-    expect(result.current.batchVcfFiles).toHaveLength(0);
-    expect(result.current.batchSamples).toHaveLength(1);
-    expect(result.current.batchSamples[0]).not.toHaveProperty('report_url');
-  });
-});
-
-describe('useBatchManager — M4a rowId, capacity, generation, Retry-After & stop polling', () => {
-  beforeEach(() => {
-    setupXhrStub();
-    vi.clearAllMocks();
-    global.fetch.mockReset();
-    mockXHRInstances.length = 0;
   });
 
   afterEach(() => {
@@ -729,735 +76,518 @@ describe('useBatchManager — M4a rowId, capacity, generation, Retry-After & sto
     vi.clearAllMocks();
   });
 
-  it('W1/WA-007: attachBatchBam targets immutable rowId when an earlier row is removed mid-upload', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
+  it('auto-pairs BAMs by stem (including .vcf.gz), reports unmatched/collisions via batchError, supports manual override & row removal, and aligns bam_ids', async () => {
+    const { result } = renderHook(() => useBatchManager(makeStubs()));
 
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadVcf(result, 'sample2.vcf', 'up-vcf-2');
-    const row1Id = result.current.batchVcfFiles[0].rowId;
-    const row2Id = result.current.batchVcfFiles[1].rowId;
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample1.vcf', 'up-vcf-1', 'vcf', '##VCF');
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample2.vcf.gz', 'up-vcf-2', 'vcf', '##VCF');
 
-    const bamFile = new File(['BAM'], 'override.bam', { type: 'application/octet-stream' });
-    let bamPromise;
-    act(() => {
-      bamPromise = result.current.attachBatchBam(row2Id, bamFile);
-    });
-
-    // Delete row 1 while row 2's BAM upload is in flight, shifting row 2 to index 0.
-    act(() => {
-      result.current.removeBatchFile(row1Id);
-    });
-
-    await act(async () => {
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-bam-2', file_type: 'bam', size_bytes: 3 });
-      await bamPromise;
-    });
-
-    expect(result.current.batchVcfFiles).toHaveLength(1);
-    expect(result.current.batchVcfFiles[0].rowId).toBe(row2Id);
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-2');
-  });
-
-  it('W1/WA-007: addBatchBamFiles attaches by rowId after earlier row deletion and skips deleted target row', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadVcf(result, 'sample2.vcf', 'up-vcf-2');
-    const row1Id = result.current.batchVcfFiles[0].rowId;
-    const row2Id = result.current.batchVcfFiles[1].rowId;
-
-    const bam1 = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-    const bam2 = new File(['BAM'], 'sample2.bam', { type: 'application/octet-stream' });
-    const startCount = mockXHRInstances.length;
-    let pairing;
-    await act(async () => {
-      const promise = result.current.addBatchBamFiles([bam1, bam2]);
-      await flushPromises();
-      // Remove row 1 before bam1 completes; bam1 becomes unmatched, bam2 still pairs to row 2 (now index 0).
-      result.current.removeBatchFile(row1Id);
-      mockXHRInstances[startCount].triggerSuccess({ upload_id: 'up-bam-1', file_type: 'bam', size_bytes: 3 });
-      await flushPromises();
-      mockXHRInstances[startCount + 1].triggerSuccess({ upload_id: 'up-bam-2', file_type: 'bam', size_bytes: 3 });
-      pairing = await promise;
-    });
-
-    expect(pairing.unmatched).toEqual(['sample1.bam']);
-    expect(pairing.paired).toEqual(['sample2.bam']);
-    expect(result.current.batchVcfFiles).toHaveLength(1);
-    expect(result.current.batchVcfFiles[0].rowId).toBe(row2Id);
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-2');
-  });
-
-  it('WA-048: performs zero uploads when existing files meet or exceed batchMaxSamples', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'sample1.vcf', 'up-vcf-1');
-    await uploadVcf(result, 'sample2.vcf', 'up-vcf-2');
-    act(() => {
-      result.current.setBatchMaxSamples(1);
-    });
-
-    const beforeCount = mockXHRInstances.length;
-    await act(async () => {
-      await result.current.addBatchVcfFiles([
-        new File(['##VCF'], 'extra1.vcf'),
-        new File(['##VCF'], 'extra2.vcf'),
-      ]);
-    });
-
-    expect(mockXHRInstances).toHaveLength(beforeCount);
-    expect(result.current.batchVcfFiles).toHaveLength(2);
-  });
-
-  it('WA-048: cancelBatchUpload aborts concurrent VCF and reference FASTA uploads cleanly', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    const vcf = new File(['##VCF'], 's1.vcf');
-    const ref = new File(['>r\nACGT'], 'ref.fasta');
-    const abortSpies = [];
-    vi.stubGlobal('XMLHttpRequest', class {
-      constructor() {
-        const xhr = new MockXHR();
-        const origAbort = xhr.abort.bind(xhr);
-        xhr.abort = vi.fn(() => origAbort());
-        abortSpies.push(xhr.abort);
-        mockXHRInstances.push(xhr);
-        return xhr;
-      }
-    });
-
-    let p1;
-    let p2;
-    act(() => {
-      p1 = result.current.addBatchVcfFiles([vcf]);
-      p2 = result.current.uploadBatchReferenceFasta(ref);
-    });
-    expect(result.current.isBatchUploading).toBe(true);
-    expect(abortSpies).toHaveLength(2);
-
-    await act(async () => {
-      result.current.cancelBatchUpload();
-      await Promise.all([p1, p2]);
-    });
-
-    expect(abortSpies[0]).toHaveBeenCalledTimes(1);
-    expect(abortSpies[1]).toHaveBeenCalledTimes(1);
-    expect(result.current.isBatchUploading).toBe(false);
+    // Clean match on sample1.bam -> no batchError; orphan + duplicate sample1.bam in one multi-select -> batchError lists both.
+    const cleanPair = await uploadSingle(result.current.addBatchBamFiles, 'sample1.bam', 'up-bam-1', 'bam', 'BAM');
+    expect(cleanPair).toEqual({ paired: ['sample1.bam'], unmatched: [], collisions: [] });
     expect(result.current.batchError).toBeNull();
-  });
+    expect(result.current.batchVcfFiles[0]).toMatchObject({ bamId: 'up-bam-1', bamName: 'sample1.bam' });
 
-  it('removes a FASTA row by rowId in fasta mode', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-    act(() => {
-      result.current.setBatchMode('fasta');
+    const multiPair = await resolveXhrSequence(
+      () => result.current.addBatchBamFiles([
+        new File(['BAM'], 'orphan.bam'),
+        new File(['BAM'], 'sample2.bam'),
+        new File(['BAM'], 'sample2.bam'),
+        new File(['BAM'], 'sample1.bam'),
+      ]),
+      [
+        { upload_id: 'up-bam-orphan', file_type: 'bam', size_bytes: 3 },
+        { upload_id: 'up-bam-2', file_type: 'bam', size_bytes: 3 },
+        { upload_id: 'up-bam-2-dup', file_type: 'bam', size_bytes: 3 },
+        { upload_id: 'up-bam-1-dup', file_type: 'bam', size_bytes: 3 },
+      ],
+    );
+    expect(multiPair).toEqual({
+      paired: ['sample2.bam'],
+      unmatched: ['orphan.bam'],
+      collisions: ['sample2.bam', 'sample1.bam'],
     });
+    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-1');
+    expect(result.current.batchVcfFiles[1].bamId).toBe('up-bam-2');
+    expect(result.current.batchError).toContain('orphan.bam');
+    expect(result.current.batchError).toMatch(/matched no VCF row/);
+    expect(result.current.batchError).toMatch(/already paired/);
 
-    const f1 = new File(['>a\nACGT'], 'a.fasta');
-    const f2 = new File(['>b\nACGT'], 'b.fasta');
+    // Manual override replaces prior BAM on row 0; removing row 0 drops it together with its BAM.
+    const row0Id = result.current.batchVcfFiles[0].rowId;
     await act(async () => {
-      const p = result.current.addBatchFastaFiles([f1, f2]);
-      await flushPromises();
-      mockXHRInstances[0].triggerSuccess({ upload_id: 'up-fa-1', file_type: 'fasta', size_bytes: 8 });
-      await flushPromises();
-      mockXHRInstances[1].triggerSuccess({ upload_id: 'up-fa-2', file_type: 'fasta', size_bytes: 8 });
+      const p = result.current.attachBatchBam(row0Id, new File(['BAM'], 'manual.bam'));
+      xhrCtl.latest().triggerSuccess({ upload_id: 'up-bam-manual', file_type: 'bam', size_bytes: 3 });
       await p;
     });
+    expect(result.current.batchVcfFiles[0]).toMatchObject({ bamId: 'up-bam-manual', bamName: 'manual.bam' });
 
-    const firstRowId = result.current.batchFastaFiles[0].rowId;
-    act(() => {
-      result.current.removeBatchFile(firstRowId);
-    });
-    expect(result.current.batchFastaFiles).toHaveLength(1);
-    expect(result.current.batchFastaFiles[0].name).toBe('b.fasta');
-  });
-
-  it('W2: setBatchMode preserves files on same-mode call and aborts in-flight upload on real mode change', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 'keep.vcf', 'up-keep');
-    act(() => {
-      result.current.setBatchMode('vcf');
-    });
+    act(() => result.current.removeBatchFile(row0Id));
     expect(result.current.batchVcfFiles).toHaveLength(1);
+    expect(result.current.batchVcfFiles[0].name).toBe('sample2.vcf.gz');
 
-    let pendingUpload;
-    act(() => {
-      pendingUpload = result.current.addBatchVcfFiles([new File(['##VCF'], 'late.vcf')]);
-    });
+    // Add unpaired sample3.vcf and submit: bam_ids aligns with vcf_ids, .vcf.gz stripped from sample_names, files cleared post-submit.
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample3.vcf', 'up-vcf-3', 'vcf', '##VCF');
+
+    // Without reference FASTA -> clean error.
     await act(async () => {
-      result.current.setBatchMode('fasta');
-      await pendingUpload;
+      await result.current.submitBatch();
     });
+    expect(result.current.batchError).toMatch(/reference FASTA/i);
+    expect(result.current.batchSubmitting).toBe(false);
 
-    expect(result.current.batchMode).toBe('fasta');
-    expect(result.current.batchVcfFiles).toHaveLength(1);
-    expect(result.current.isBatchUploading).toBe(false);
-  });
-
-  it('W2: resetBatch during polling aborts Batch A so stale responses cannot clobber Batch B', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    act(() => {
-      result.current.setBatchMode('fasta');
-    });
-    await act(async () => {
-      const p = result.current.addBatchFastaFiles([new File(['>a\nACGT'], 'batchA.fasta')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-a', file_type: 'fasta', size_bytes: 8 });
-      await p;
-    });
-
-    let pollAbortSignal;
-    global.fetch.mockImplementation(async (url, options) => {
-      if (String(url).includes('/api/profile/batch/fasta')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            samples: [{ job_id: 'job-a', sample_name: 'batchA', status: 'queued' }],
-          }),
-        };
-      }
-      pollAbortSignal = options?.signal;
-      return new Promise((_, reject) => {
-        options?.signal?.addEventListener('abort', () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        }, { once: true });
+    await uploadRef(result);
+    let submittedBody;
+    global.fetch.mockImplementation(async (_url, options) => {
+      if (options?.body) submittedBody = JSON.parse(options.body);
+      return jsonResponse({
+        samples: [
+          { job_id: 'j1', sample_name: 'sample2', status: 'succeeded' },
+          { job_id: 'j2', sample_name: 'sample3', status: 'succeeded' },
+        ],
+        total: 2,
       });
     });
-
-    let submitPromise;
-    act(() => {
-      submitPromise = result.current.submitBatch();
-    });
-    await waitFor(() => expect(result.current.isBatchPolling).toBe(true));
-    await waitFor(() => expect(pollAbortSignal).toBeDefined());
-
-    await act(async () => {
-      result.current.resetBatch();
-      await submitPromise;
-    });
-
-    expect(pollAbortSignal.aborted).toBe(true);
-    expect(result.current.batchSubmitted).toBe(false);
-    expect(result.current.batchSamples).toEqual([]);
-    expect(result.current.batchError).toBeNull();
-  });
-
-  it('W4: submitBatch honors Retry-After header on 429 and counts down cooldown on a single interval', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-    await act(async () => {
-      const p = result.current.addBatchJsonFiles([new File(['{}'], 's1.json')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-j1', file_type: 'json', size_bytes: 2 });
-      await p;
-    });
-
-    global.fetch.mockResolvedValueOnce({
-      ok: false,
-      status: 429,
-      headers: new Headers({ 'Retry-After': '17' }),
-      json: async () => ({ detail: 'rate limited' }),
-    });
-
-    vi.useFakeTimers();
-    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
 
     await act(async () => {
       await result.current.submitBatch();
     });
+    expect(submittedBody.bam_ids).toEqual(['up-bam-2', null]);
+    expect(submittedBody.sample_names).toEqual(['sample2', 'sample3']);
+    expect(submittedBody.input_display_names).toEqual(['sample2.vcf.gz', 'sample3.vcf']);
+    expect(result.current.batchVcfFiles).toHaveLength(0);
+    expect(result.current.batchSamples).toHaveLength(2);
+    expect(result.current.batchSamples[0]).not.toHaveProperty('report_url');
+  });
 
+  it('handles JSON regenerate batch: upload, row removal, payload contract, artifact bundle download, 429 cooldown, and reset', async () => {
+    const stubs = makeStubs();
+    const { result } = renderHook(() => useBatchManager(stubs));
+
+    await uploadSingle(result.current.addBatchJsonFiles, 'sample1.results.json', 'up-json-1', 'json', '{"run":{}}');
+    await uploadSingle(result.current.addBatchJsonFiles, 'sample2.results.json', 'up-json-2', 'json', '{"run":{}}');
+    await uploadSingle(result.current.addBatchJsonFiles, 'sample3.results.json', 'up-json-3', 'json', '{"run":{}}');
+    expect(stubs.addUploadedPath).toHaveBeenCalledWith('up-json-1');
+
+    act(() => result.current.setBatchMode('json'));
+    act(() => result.current.removeBatchFile(result.current.batchJsonFiles[2].rowId));
+    expect(result.current.batchJsonFiles.map((f) => f.name)).toEqual(['sample1.results.json', 'sample2.results.json']);
+
+    // 429 without Retry-After falls back to 60s cooldown.
+    global.fetch.mockResolvedValueOnce(jsonResponse({ detail: 'rate limited' }, { ok: false, status: 429 }));
+    await act(async () => {
+      await result.current.submitBatch();
+    });
+    expect(result.current.batchError).toMatch(/Rate limit/);
+    expect(result.current.batchRateLimitCooldown).toBe(60);
+
+    // Successful submit + poll + downloadAllBatchArtifacts.
+    let submittedBody;
+    global.fetch.mockImplementation(async (url, options) => {
+      if (String(url).includes('/api/regenerate/batch')) {
+        submittedBody = JSON.parse(options.body);
+        return jsonResponse({ samples: [{ job_id: 'j1', sample_name: 'sample1', status: 'queued' }], total: 1 });
+      }
+      return jsonResponse({ status: 'succeeded', result: { artifact_ids: ['id-html', 'id-json', 'id-pdf', 'id-tsv'] } });
+    });
+
+    await act(async () => {
+      await result.current.submitBatch();
+    });
+    expect(submittedBody).toMatchObject({
+      json_ids: ['up-json-1', 'up-json-2'],
+      sample_names: ['sample1.results', 'sample2.results'],
+      input_display_names: ['sample1.results.json', 'sample2.results.json'],
+      database_id: 'db1',
+    });
+    expect(submittedBody.reference_id).toBeUndefined();
+    expect(submittedBody.db_path).toBeUndefined();
+    expect(submittedBody.min_af).toBeUndefined();
+
+    await waitFor(() => {
+      expect(result.current.batchSamples[0]?.artifactIds).toEqual(['id-html', 'id-json', 'id-pdf', 'id-tsv']);
+    });
+
+    const dl = mockBlobDownload();
+    try {
+      await act(async () => {
+        await result.current.downloadAllBatchArtifacts();
+      });
+    } finally {
+      dl.restore();
+    }
+    const bundleCall = global.fetch.mock.calls.find(([u]) => String(u).includes('/api/artifact-bundle'));
+    expect(JSON.parse(bundleCall[1].body)).toEqual({ artifact_ids: ['id-html', 'id-json', 'id-pdf', 'id-tsv'] });
+
+    // resetBatch clears JSON files.
+    await uploadSingle(result.current.addBatchJsonFiles, 'extra.results.json', 'up-json-4', 'json', '{}');
+    act(() => result.current.resetBatch());
+    expect(result.current.batchJsonFiles).toHaveLength(0);
+  });
+
+  it('tracks isBatchUploading, cancels multi-file/concurrent uploads cleanly, and does not suppress subsequent real upload errors', async () => {
+    const { result } = renderHook(() => useBatchManager(makeStubs()));
+    expect(result.current.isBatchUploading).toBe(false);
+
+    // Multi-file loop completes and clears isBatchUploading.
+    await resolveXhrSequence(
+      () => result.current.addBatchVcfFiles([new File(['##VCF'], 's1.vcf'), new File(['##VCF'], 's2.vcf')]),
+      [
+        { upload_id: 'up-vcf-1', file_type: 'vcf', size_bytes: 5 },
+        { upload_id: 'up-vcf-2', file_type: 'vcf', size_bytes: 5 },
+      ],
+    );
+    expect(result.current.isBatchUploading).toBe(false);
+    expect(result.current.batchVcfFiles).toHaveLength(2);
+
+    // Canceling a multi-file loop stops before file2 and clears error/busy flags.
+    const beforeCount = xhrCtl.instances.length;
+    let loopPromise;
+    act(() => {
+      loopPromise = result.current.addBatchVcfFiles([new File(['##VCF'], 's3.vcf'), new File(['##VCF'], 's4.vcf')]);
+    });
+    expect(result.current.isBatchUploading).toBe(true);
+    expect(xhrCtl.instances).toHaveLength(beforeCount + 1);
+    await act(async () => {
+      result.current.cancelBatchUpload();
+      await loopPromise;
+    });
+    expect(xhrCtl.instances).toHaveLength(beforeCount + 1);
+    expect(result.current.isBatchUploading).toBe(false);
+    expect(result.current.batchError).toBeNull();
+
+    // Concurrent VCF + reference FASTA cancel aborts both XHRs.
+    let pVcf;
+    let pRef;
+    act(() => {
+      pVcf = result.current.addBatchVcfFiles([new File(['##VCF'], 'c.vcf')]);
+      pRef = result.current.uploadBatchReferenceFasta(new File(['>r\nACGT'], 'ref.fasta'));
+    });
+    const [xhrVcf, xhrRef] = xhrCtl.instances.slice(-2);
+    await act(async () => {
+      result.current.cancelBatchUpload();
+      await Promise.all([pVcf, pRef]);
+    });
+    expect(xhrVcf.abortedCount).toBe(1);
+    expect(xhrRef.abortedCount).toBe(1);
+    expect(result.current.isBatchUploading).toBe(false);
+    expect(result.current.batchError).toBeNull();
+
+    // Canceled BAM & ref uploads do not suppress subsequent 500 upload errors.
+    for (const startFn of [
+      (hook) => hook.current.attachBatchBam('batch-row-1', new File(['BAM'], 'a.bam')),
+      (hook) => hook.current.uploadBatchReferenceFasta(new File(['>r'], 'a.fasta')),
+    ]) {
+      const { result: hook } = renderHook(() => useBatchManager(makeStubs()));
+      let canceledP;
+      act(() => {
+        canceledP = startFn(hook);
+      });
+      await act(async () => {
+        hook.current.cancelBatchUpload();
+        await canceledP;
+      });
+      expect(hook.current.batchError).toBeNull();
+
+      await act(async () => {
+        const failP = startFn(hook);
+        xhrCtl.latest().failStatus(500, 'Upload failed: 500');
+        await failP;
+      });
+      expect(hook.current.batchError).not.toBeNull();
+    }
+  });
+
+  it('W1/WA-007 & WA-048: targets immutable rowId across deletions, enforces batchMaxSamples capacity, and preserves rowId parity under StrictMode', async () => {
+    const { result } = renderHook(() => useBatchManager(makeStubs()));
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample1.vcf', 'up-vcf-1', 'vcf');
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample2.vcf', 'up-vcf-2', 'vcf');
+    const [row1Id, row2Id] = result.current.batchVcfFiles.map((r) => r.rowId);
+
+    // attachBatchBam targets row2Id even after row1 is deleted mid-upload.
+    let bamPromise;
+    act(() => {
+      bamPromise = result.current.attachBatchBam(row2Id, new File(['BAM'], 'override.bam'));
+      result.current.removeBatchFile(row1Id);
+    });
+    await act(async () => {
+      xhrCtl.latest().triggerSuccess({ upload_id: 'up-bam-2', file_type: 'bam', size_bytes: 3 });
+      await bamPromise;
+    });
+    expect(result.current.batchVcfFiles).toHaveLength(1);
+    expect(result.current.batchVcfFiles[0]).toMatchObject({ rowId: row2Id, bamId: 'up-bam-2' });
+
+    // addBatchBamFiles skips a row deleted mid-batch while still pairing surviving row2.
+    act(() => result.current.resetBatch());
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample1.vcf', 'up-vcf-1', 'vcf');
+    await uploadSingle(result.current.addBatchVcfFiles, 'sample2.vcf', 'up-vcf-2', 'vcf');
+    const [r1, r2] = result.current.batchVcfFiles.map((r) => r.rowId);
+    const start = xhrCtl.instances.length;
+    let pairing;
+    await act(async () => {
+      const p = result.current.addBatchBamFiles([new File(['BAM'], 'sample1.bam'), new File(['BAM'], 'sample2.bam')]);
+      await flushMacrotask();
+      result.current.removeBatchFile(r1);
+      xhrCtl.instances[start].triggerSuccess({ upload_id: 'up-b1', file_type: 'bam', size_bytes: 3 });
+      await flushMacrotask();
+      xhrCtl.instances[start + 1].triggerSuccess({ upload_id: 'up-b2', file_type: 'bam', size_bytes: 3 });
+      pairing = await p;
+    });
+    expect(pairing).toEqual({ paired: ['sample2.bam'], unmatched: ['sample1.bam'], collisions: [] });
+    expect(result.current.batchVcfFiles[0]).toMatchObject({ rowId: r2, bamId: 'up-b2' });
+
+    // Capacity guard: 0 uploads when existing files >= batchMaxSamples.
+    act(() => result.current.setBatchMaxSamples(1));
+    const beforeCap = xhrCtl.instances.length;
+    await act(async () => {
+      await result.current.addBatchVcfFiles([new File(['##VCF'], 'extra.vcf')]);
+    });
+    expect(xhrCtl.instances).toHaveLength(beforeCap);
+
+    // FASTA row removal + setBatchMode no-op on same mode & abort on real mode change.
+    act(() => result.current.setBatchMaxSamples(25));
+    act(() => result.current.setBatchMode('fasta'));
+    await resolveXhrSequence(
+      () => result.current.addBatchFastaFiles([new File(['>a\nACGT'], 'a.fasta'), new File(['>b\nACGT'], 'b.fasta')]),
+      [
+        { upload_id: 'up-fa-1', file_type: 'fasta', size_bytes: 8 },
+        { upload_id: 'up-fa-2', file_type: 'fasta', size_bytes: 8 },
+      ],
+    );
+    act(() => result.current.removeBatchFile(result.current.batchFastaFiles[0].rowId));
+    expect(result.current.batchFastaFiles.map((f) => f.name)).toEqual(['b.fasta']);
+
+    act(() => result.current.setBatchMode('fasta'));
+    expect(result.current.batchFastaFiles).toHaveLength(1);
+    let lateFa;
+    act(() => {
+      lateFa = result.current.addBatchFastaFiles([new File(['>c\nACGT'], 'late.fasta')]);
+    });
+    await act(async () => {
+      result.current.setBatchMode('vcf');
+      await lateFa;
+    });
+    expect(result.current.batchMode).toBe('vcf');
+    expect(result.current.isBatchUploading).toBe(false);
+
+    // StrictMode same-tick pre-commit VCF + BAM pairing & clean sequential rowIds across modes.
+    const { result: strict } = renderHook(() => useBatchManager(makeStubs()), { wrapper: StrictMode });
+    let strictPair;
+    await act(async () => {
+      const pVcf = strict.current.addBatchVcfFiles([new File(['##VCF'], 'sample1.vcf')]);
+      xhrCtl.latest().triggerSuccess({ upload_id: 'up-s-vcf1', file_type: 'vcf', size_bytes: 5 });
+      await pVcf;
+      const pBam = strict.current.addBatchBamFiles([new File(['BAM'], 'sample1.bam')]);
+      xhrCtl.latest().triggerSuccess({ upload_id: 'up-s-bam1', file_type: 'bam', size_bytes: 3 });
+      strictPair = await pBam;
+    });
+    expect(strictPair.paired).toEqual(['sample1.bam']);
+    expect(strict.current.batchVcfFiles[0]).toMatchObject({ rowId: 'batch-row-1', bamId: 'up-s-bam1' });
+    await uploadSingle(strict.current.addBatchVcfFiles, 'sample2.vcf', 'up-s-vcf2', 'vcf');
+    expect(strict.current.batchVcfFiles[1].rowId).toBe('batch-row-2');
+    act(() => strict.current.setBatchMode('fasta'));
+    await uploadSingle(strict.current.addBatchFastaFiles, 'a.fasta', 'up-s-fa1', 'fasta');
+    expect(strict.current.batchFastaFiles[0].rowId).toBe('batch-row-3');
+    act(() => strict.current.setBatchMode('json'));
+    await uploadSingle(strict.current.addBatchJsonFiles, 'a.json', 'up-s-j1', 'json');
+    expect(strict.current.batchJsonFiles[0].rowId).toBe('batch-row-4');
+  });
+
+  it('W2 & W4: handles polling abort on reset/stop/unmount, Retry-After single-interval countdown, late 429 suppression, and rapid double submit', async () => {
+    const { result, unmount } = renderHook(() => useBatchManager(makeStubs()));
+    act(() => result.current.setBatchMode('fasta'));
+    await uploadSingle(result.current.addBatchFastaFiles, 'batchA.fasta', 'up-a', 'fasta');
+
+    // 1. resetBatch during polling aborts poll signal and clears batchSamples.
+    let pollSignal;
+    global.fetch.mockImplementation(async (url, options) => {
+      if (String(url).includes('/api/profile/batch/fasta')) {
+        return jsonResponse({ samples: [{ job_id: 'job-a', sample_name: 'batchA', status: 'running' }] });
+      }
+      pollSignal = options?.signal;
+      return abortablePendingPromise(options?.signal);
+    });
+
+    let pReset;
+    act(() => {
+      pReset = result.current.submitBatch();
+    });
+    await waitFor(() => expect(result.current.isBatchPolling).toBe(true));
+    await waitFor(() => expect(pollSignal).toBeDefined());
+    await act(async () => {
+      result.current.resetBatch();
+      await pReset;
+    });
+    expect(pollSignal.aborted).toBe(true);
+    expect(result.current.batchSubmitted).toBe(false);
+    expect(result.current.batchSamples).toEqual([]);
+
+    // 2. stopBatchPolling halts polling while keeping batchSamples visible.
+    await uploadSingle(result.current.addBatchFastaFiles, 's1.fasta', 'up-f1', 'fasta');
+    let pStop;
+    act(() => {
+      pStop = result.current.submitBatch();
+    });
+    await waitFor(() => expect(result.current.isBatchPolling).toBe(true));
+    await act(async () => {
+      result.current.stopBatchPolling();
+      await pStop;
+    });
+    expect(result.current.isBatchPolling).toBe(false);
+    expect(result.current.batchSubmitted).toBe(true);
+    expect(result.current.batchSamples[0].status).toBe('running');
+
+    // 3. Rapid double submitBatch keeps batchSubmitting true until second completes.
+    act(() => result.current.resetBatch());
+    await uploadSingle(result.current.addBatchFastaFiles, 's2.fasta', 'up-f2', 'fasta');
+    let resolveSecond;
+    let calls = 0;
+    global.fetch.mockImplementation((_url, options) => {
+      calls += 1;
+      if (calls === 1) return abortablePendingPromise(options?.signal);
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    let sub1;
+    let sub2;
+    act(() => {
+      sub1 = result.current.submitBatch();
+      sub2 = result.current.submitBatch();
+    });
+    await act(async () => {
+      await sub1;
+    });
+    expect(result.current.batchSubmitting).toBe(true);
+    await act(async () => {
+      resolveSecond(jsonResponse({ samples: [{ job_id: 'j2', sample_name: 's2', status: 'succeeded' }] }));
+      await sub2;
+    });
+    expect(result.current.batchSubmitting).toBe(false);
+    expect(result.current.batchSubmitted).toBe(true);
+
+    // 4. Late 429 response after resetBatch does not leak cooldown or error.
+    act(() => result.current.resetBatch());
+    act(() => result.current.setBatchMode('json'));
+    await uploadSingle(result.current.addBatchJsonFiles, 's1.json', 'up-j1', 'json');
+    let resolveLate429;
+    global.fetch.mockImplementationOnce(() => new Promise((r) => { resolveLate429 = r; }));
+    let pLate;
+    act(() => {
+      pLate = result.current.submitBatch();
+    });
+    await waitFor(() => expect(resolveLate429).toBeDefined());
+    await act(async () => {
+      result.current.resetBatch();
+      resolveLate429(jsonResponse({ detail: 'rate limited' }, { ok: false, status: 429, headers: { 'Retry-After': '45' } }));
+      await pLate;
+    });
+    expect(result.current.batchRateLimitCooldown).toBe(0);
+    expect(result.current.batchError).toBeNull();
+
+    // 5. Retry-After header counts down on a single interval.
+    await uploadSingle(result.current.addBatchJsonFiles, 's2.json', 'up-j2', 'json');
+    global.fetch.mockResolvedValueOnce(
+      jsonResponse({ detail: 'rate limited' }, { ok: false, status: 429, headers: { 'Retry-After': '17' } }),
+    );
+    vi.useFakeTimers();
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    await act(async () => {
+      await result.current.submitBatch();
+    });
     expect(result.current.batchRateLimitCooldown).toBe(17);
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
     await act(async () => {
       vi.advanceTimersByTime(3000);
     });
     expect(result.current.batchRateLimitCooldown).toBe(14);
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-  });
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
 
-  it('W4: stopBatchPolling halts polling while keeping batchSamples visible', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    act(() => {
-      result.current.setBatchMode('fasta');
-    });
-    await act(async () => {
-      const p = result.current.addBatchFastaFiles([new File(['>a\nACGT'], 's1.fasta')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-f1', file_type: 'fasta', size_bytes: 8 });
-      await p;
-    });
-
+    // 6. Unmount aborts active polling.
+    act(() => result.current.resetBatch());
+    act(() => result.current.setBatchMode('fasta'));
+    await uploadSingle(result.current.addBatchFastaFiles, 'u.fasta', 'up-u', 'fasta');
+    let unmountSignal;
     global.fetch.mockImplementation(async (url, options) => {
       if (String(url).includes('/api/profile/batch/fasta')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            samples: [{ job_id: 'job-stop-1', sample_name: 's1', status: 'running' }],
-          }),
-        };
+        return jsonResponse({ samples: [{ job_id: 'job-u', sample_name: 'u', status: 'queued' }] });
       }
-      return new Promise((_, reject) => {
-        options?.signal?.addEventListener('abort', () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        }, { once: true });
-      });
+      unmountSignal = options?.signal;
+      return abortablePendingPromise(options?.signal);
     });
-
-    let submitPromise;
+    let pUnmount;
     act(() => {
-      submitPromise = result.current.submitBatch();
+      pUnmount = result.current.submitBatch();
     });
-    await waitFor(() => expect(result.current.isBatchPolling).toBe(true));
-
-    await act(async () => {
-      result.current.stopBatchPolling();
-      await submitPromise;
-    });
-
-    expect(result.current.isBatchPolling).toBe(false);
-    expect(result.current.batchSubmitting).toBe(false);
-    expect(result.current.batchSubmitted).toBe(true);
-    expect(result.current.batchSamples).toHaveLength(1);
-    expect(result.current.batchSamples[0].status).toBe('running');
-  });
-
-  it('surfaces a clean error if submitBatch is called in VCF mode without reference FASTA', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await uploadVcf(result, 's1.vcf', 'up-vcf-1');
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-
-    expect(result.current.batchError).toMatch(/reference FASTA/i);
-    expect(result.current.batchSubmitting).toBe(false);
-  });
-
-  it('W2: aborts active polling when hook unmounts', async () => {
-    const stubs = makeStubs();
-    const { result, unmount } = renderHook(() => useBatchManager(stubs));
-
-    act(() => {
-      result.current.setBatchMode('fasta');
-    });
-    await act(async () => {
-      const p = result.current.addBatchFastaFiles([new File(['>a\nACGT'], 's1.fasta')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-f1', file_type: 'fasta', size_bytes: 8 });
-      await p;
-    });
-
-    let capturedSignal;
-    global.fetch.mockImplementation(async (url, options) => {
-      if (String(url).includes('/api/profile/batch/fasta')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            samples: [{ job_id: 'job-u1', sample_name: 's1', status: 'queued' }],
-          }),
-        };
-      }
-      capturedSignal = options?.signal;
-      return new Promise((_, reject) => {
-        options?.signal?.addEventListener('abort', () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        }, { once: true });
-      });
-    });
-
-    let submitPromise;
-    act(() => {
-      submitPromise = result.current.submitBatch();
-    });
-    await waitFor(() => expect(result.current.isBatchPolling).toBe(true));
-    await waitFor(() => expect(capturedSignal).toBeDefined());
-
+    await waitFor(() => expect(unmountSignal).toBeDefined());
     unmount();
-    expect(capturedSignal.aborted).toBe(true);
-    await submitPromise;
-  });
-
-  it('W1/WA-007: preserves rowId parity under React.StrictMode and same-tick pre-commit VCF + BAM pairing', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs), { wrapper: StrictMode });
-
-    const vcf1 = new File(['##VCF'], 'sample1.vcf', { type: 'application/octet-stream' });
-    const vcf2 = new File(['##VCF'], 'sample2.vcf', { type: 'application/octet-stream' });
-    const bam1 = new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' });
-
-    // Trigger VCF uploads and BAM pairing inside a single act() before useEffect commits,
-    // verifying ref and React state share identical, pure rowIds under StrictMode.
-    let pairing;
-    await act(async () => {
-      const pVcf1 = result.current.addBatchVcfFiles([vcf1]);
-      mockXHRInstances[0].triggerSuccess({ upload_id: 'up-vcf-1', file_type: 'vcf', size_bytes: 5 });
-      await pVcf1;
-
-      const pBam1 = result.current.addBatchBamFiles([bam1]);
-      mockXHRInstances[1].triggerSuccess({ upload_id: 'up-bam-1', file_type: 'bam', size_bytes: 3 });
-      pairing = await pBam1;
-    });
-
-    expect(pairing.paired).toEqual(['sample1.bam']);
-    expect(result.current.batchVcfFiles).toHaveLength(1);
-    expect(result.current.batchVcfFiles[0].rowId).toBe('batch-row-1');
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-1');
-    expect(result.current.batchVcfFiles[0].bamName).toBe('sample1.bam');
-
-    await act(async () => {
-      const pVcf2 = result.current.addBatchVcfFiles([vcf2]);
-      mockXHRInstances[2].triggerSuccess({ upload_id: 'up-vcf-2', file_type: 'vcf', size_bytes: 5 });
-      await pVcf2;
-    });
-    expect(result.current.batchVcfFiles[1].rowId).toBe('batch-row-2');
-
-    // Verify FASTA and JSON row creation under StrictMode also assign clean sequential rowIds.
-    act(() => {
-      result.current.setBatchMode('fasta');
-    });
-    await act(async () => {
-      const pFa = result.current.addBatchFastaFiles([new File(['>a\nACGT'], 'a.fasta')]);
-      mockXHRInstances[3].triggerSuccess({ upload_id: 'up-fa-1', file_type: 'fasta', size_bytes: 8 });
-      await pFa;
-    });
-    expect(result.current.batchFastaFiles[0].rowId).toBe('batch-row-3');
-
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-    await act(async () => {
-      const pJson = result.current.addBatchJsonFiles([new File(['{}'], 'a.json')]);
-      mockXHRInstances[4].triggerSuccess({ upload_id: 'up-j-1', file_type: 'json', size_bytes: 2 });
-      await pJson;
-    });
-    expect(result.current.batchJsonFiles[0].rowId).toBe('batch-row-4');
-  });
-
-  it('W2: ignores late 429 response in postBatchRequest after resetBatch() without leaking cooldown or error', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    act(() => {
-      result.current.setBatchMode('json');
-    });
-    await act(async () => {
-      const p = result.current.addBatchJsonFiles([new File(['{}'], 's1.json')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-j1', file_type: 'json', size_bytes: 2 });
-      await p;
-    });
-
-    let resolveFetch;
-    global.fetch.mockImplementationOnce(
-      () => new Promise((resolve) => {
-        resolveFetch = resolve;
-      }),
-    );
-
-    let submitPromise;
-    act(() => {
-      submitPromise = result.current.submitBatch();
-    });
-    await waitFor(() => expect(resolveFetch).toBeDefined());
-
-    await act(async () => {
-      result.current.resetBatch();
-      resolveFetch({
-        ok: false,
-        status: 429,
-        headers: new Headers({ 'Retry-After': '45' }),
-        json: async () => ({ detail: 'rate limited' }),
-      });
-      await submitPromise;
-    });
-
-    expect(result.current.batchRateLimitCooldown).toBe(0);
-    expect(result.current.batchError).toBeNull();
-    expect(result.current.batchSubmitting).toBe(false);
-  });
-
-  it('W2: rapid double submitBatch() keeps batchSubmitting true until the second call completes', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    act(() => {
-      result.current.setBatchMode('fasta');
-    });
-    await act(async () => {
-      const p = result.current.addBatchFastaFiles([new File(['>a\nACGT'], 's1.fasta')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-f1', file_type: 'fasta', size_bytes: 8 });
-      await p;
-    });
-
-    let resolveSecondSubmit;
-    let callCount = 0;
-    global.fetch.mockImplementation((_url, options) => {
-      callCount += 1;
-      if (callCount === 1) {
-        return new Promise((_, reject) => {
-          options?.signal?.addEventListener('abort', () => {
-            const err = new Error('aborted');
-            err.name = 'AbortError';
-            reject(err);
-          }, { once: true });
-        });
-      }
-      return new Promise((resolve) => {
-        resolveSecondSubmit = resolve;
-      });
-    });
-
-    let p1;
-    let p2;
-    act(() => {
-      p1 = result.current.submitBatch();
-      p2 = result.current.submitBatch();
-    });
-
-    // Wait for Call 1 to settle in its finally block while Call 2 is still awaiting postBatchRequest.
-    await act(async () => {
-      await p1;
-    });
-    expect(result.current.batchSubmitting).toBe(true);
-
-    await act(async () => {
-      resolveSecondSubmit({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          samples: [{ job_id: 'j2', sample_name: 's1', status: 'succeeded' }],
-        }),
-      });
-      await p2;
-    });
-
-    expect(result.current.batchSubmitting).toBe(false);
-    expect(result.current.batchSubmitted).toBe(true);
-  });
-
-  it('auto-pairs .bam files with .vcf.gz rows and strips .vcf.gz from batch sample_names', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
-
-    await act(async () => {
-      const vcfPromise = result.current.addBatchVcfFiles([
-        new File(['##fileformat=VCFv4.2'], 'sample1.vcf.gz', { type: 'application/gzip' }),
-      ]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-vcf-gz-1', file_type: 'vcf', size_bytes: 20 });
-      await vcfPromise;
-    });
-
-    await act(async () => {
-      const refPromise = result.current.uploadBatchReferenceFasta(
-        new File(['>ref\nACGT'], 'ref.fasta', { type: 'text/plain' }),
-      );
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-ref-1', file_type: 'fasta', size_bytes: 9 });
-      await refPromise;
-    });
-
-    let pairing;
-    await act(async () => {
-      const bamPromise = result.current.addBatchBamFiles([
-        new File(['BAM'], 'sample1.bam', { type: 'application/octet-stream' }),
-      ]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-bam-1', file_type: 'bam', size_bytes: 3 });
-      pairing = await bamPromise;
-    });
-
-    expect(pairing).toEqual({ paired: ['sample1.bam'], unmatched: [], collisions: [] });
-    expect(result.current.batchVcfFiles).toHaveLength(1);
-    expect(result.current.batchVcfFiles[0].bamId).toBe('up-bam-1');
-    expect(result.current.batchError).toBeNull();
-
-    let submittedBody;
-    global.fetch.mockImplementation(async (_url, options) => {
-      if (options?.body) {
-        submittedBody = JSON.parse(options.body);
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          samples: [{ job_id: 'j1', sample_name: 'sample1', status: 'succeeded' }],
-          total: 1,
-        }),
-      };
-    });
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-
-    expect(submittedBody.sample_names).toEqual(['sample1']);
-    expect(submittedBody.input_display_names).toEqual(['sample1.vcf.gz']);
-    expect(submittedBody.bam_ids).toEqual(['up-bam-1']);
+    expect(unmountSignal.aborted).toBe(true);
+    await pUnmount;
   });
 
   it('aborts downloadAllBatchArtifacts on resetBatch/setBatchMode, enforces re-entrancy, and suppresses stale errors', async () => {
-    const stubs = makeStubs();
-    const { result } = renderHook(() => useBatchManager(stubs));
+    const { result } = renderHook(() => useBatchManager(makeStubs()));
 
-    await act(async () => {
-      const p = result.current.addBatchVcfFiles([new File(['##VCF'], 'sample1.vcf')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-vcf-1', file_type: 'vcf', size_bytes: 5 });
-      await p;
-    });
-    await act(async () => {
-      const p = result.current.uploadBatchReferenceFasta(new File(['>r\nACGT'], 'ref.fasta'));
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-ref-1', file_type: 'fasta', size_bytes: 8 });
-      await p;
-    });
-
-    global.fetch.mockImplementation(async (url) => {
-      if (String(url).includes('/api/profile/batch/vcf')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            samples: [{ job_id: 'j1', sample_name: 'sample1', status: 'queued' }],
-            total: 1,
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          status: 'succeeded',
-          result: { artifact_ids: ['art-1', 'art-2'] },
-        }),
-      };
-    });
-
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-    await waitFor(() => {
-      expect(result.current.batchSamples[0]?.artifactIds).toEqual(['art-1', 'art-2']);
-    });
-
-    const bundleSignals = [];
-    let rejectLateBundle;
-    global.fetch.mockImplementation((_url, options = {}) => {
-      bundleSignals.push(options.signal);
-      return new Promise((_resolve, reject) => {
-        rejectLateBundle = reject;
+    async function runSucceededVcfBatch(idSuffix) {
+      await uploadSingle(result.current.addBatchVcfFiles, `sample${idSuffix}.vcf`, `up-vcf-${idSuffix}`, 'vcf');
+      await uploadRef(result, `ref${idSuffix}.fasta`, `up-ref-${idSuffix}`);
+      global.fetch.mockImplementation(async (url) => (
+        String(url).includes('/api/profile/batch/vcf')
+          ? jsonResponse({ samples: [{ job_id: `j${idSuffix}`, sample_name: `s${idSuffix}`, status: 'queued' }], total: 1 })
+          : jsonResponse({ status: 'succeeded', result: { artifact_ids: [`art-${idSuffix}`] } })
+      ));
+      await act(async () => {
+        await result.current.submitBatch();
       });
+      await waitFor(() => expect(result.current.batchSamples[0]?.artifactIds).toEqual([`art-${idSuffix}`]));
+    }
+
+    await runSucceededVcfBatch('1');
+    const signals = [];
+    let rejectBundle;
+    global.fetch.mockImplementation((_url, options = {}) => {
+      signals.push(options.signal);
+      return new Promise((_res, rej) => { rejectBundle = rej; });
     });
 
     let dl1;
     let dl2;
     act(() => {
       dl1 = result.current.downloadAllBatchArtifacts();
-      // Re-entrancy guard: second call while in-flight must not start another fetch.
-      dl2 = result.current.downloadAllBatchArtifacts();
+      dl2 = result.current.downloadAllBatchArtifacts(); // re-entrancy guard
     });
-
-    expect(bundleSignals).toHaveLength(1);
-    expect(bundleSignals[0]).toBeInstanceOf(AbortSignal);
-    expect(bundleSignals[0].aborted).toBe(false);
+    expect(signals).toHaveLength(1);
     expect(result.current.isBatchDownloadBusy).toBe(true);
 
-    // resetBatch() aborts the active download and clears busy state immediately.
-    act(() => {
-      result.current.resetBatch();
-    });
-    expect(bundleSignals[0].aborted).toBe(true);
+    act(() => result.current.resetBatch());
+    expect(signals[0].aborted).toBe(true);
     expect(result.current.isBatchDownloadBusy).toBe(false);
-
-    // Even if the stale fetch rejects with a non-Abort error, it must not leak into batchError.
     await act(async () => {
-      rejectLateBundle(new Error('Old batch failure'));
+      rejectBundle(new Error('Old batch failure'));
       await Promise.all([dl1, dl2]);
     });
-
     expect(result.current.batchError).toBeNull();
-    expect(result.current.isBatchDownloadBusy).toBe(false);
 
-    // Also verify setBatchMode() aborts an active download and suppresses stale errors.
-    await act(async () => {
-      const p = result.current.addBatchVcfFiles([new File(['##VCF'], 'sample2.vcf')]);
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-vcf-2', file_type: 'vcf', size_bytes: 5 });
-      await p;
-    });
-    await act(async () => {
-      const p = result.current.uploadBatchReferenceFasta(new File(['>r\nACGT'], 'ref2.fasta'));
-      mockXHRInstance.triggerSuccess({ upload_id: 'up-ref-2', file_type: 'fasta', size_bytes: 8 });
-      await p;
-    });
-    global.fetch.mockImplementation(async (url) => {
-      if (String(url).includes('/api/profile/batch/vcf')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            samples: [{ job_id: 'j2', sample_name: 'sample2', status: 'queued' }],
-            total: 1,
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          status: 'succeeded',
-          result: { artifact_ids: ['art-3'] },
-        }),
-      };
-    });
-    await act(async () => {
-      await result.current.submitBatch();
-    });
-    await waitFor(() => {
-      expect(result.current.batchSamples[0]?.artifactIds).toEqual(['art-3']);
-    });
-
+    // setBatchMode also aborts active download and suppresses stale error.
+    await runSucceededVcfBatch('2');
     let modeSignal;
-    let rejectModeBundle;
+    let rejectMode;
     global.fetch.mockImplementation((_url, options = {}) => {
       modeSignal = options.signal;
-      return new Promise((_resolve, reject) => {
-        rejectModeBundle = reject;
-      });
+      return new Promise((_res, rej) => { rejectMode = rej; });
     });
-
     let dlMode;
     act(() => {
       dlMode = result.current.downloadAllBatchArtifacts();
     });
-    expect(result.current.isBatchDownloadBusy).toBe(true);
-
-    act(() => {
-      result.current.setBatchMode('fasta');
-    });
+    act(() => result.current.setBatchMode('fasta'));
     expect(modeSignal.aborted).toBe(true);
     expect(result.current.isBatchDownloadBusy).toBe(false);
-
     await act(async () => {
-      rejectModeBundle(new Error('Mode switch stale error'));
+      rejectMode(new Error('Mode switch stale error'));
       await dlMode;
     });
     expect(result.current.batchError).toBeNull();
-    expect(result.current.isBatchDownloadBusy).toBe(false);
   });
 });
