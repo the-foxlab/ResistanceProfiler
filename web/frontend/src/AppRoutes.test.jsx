@@ -6,6 +6,20 @@ import { AppRoutes } from './AppRoutes';
 import { AppShell } from './components/AppShell';
 import { TourProvider } from './components/tour/TourContext';
 
+// ResultsPage and DatabasePage are lazy-loaded via React.lazy and transitively
+// import the 4.3 MB plotly.js-dist-min bundle. Stubbing Plotly avoids parsing
+// that bundle inside jsdom on the first lazy route load (which can exceed
+// Testing Library's 1000 ms default findBy timeout on slower CI runners).
+vi.mock('plotly.js-dist-min', () => ({
+  default: {
+    react: vi.fn(),
+    purge: vi.fn(),
+    Plots: { resize: vi.fn() },
+  },
+}));
+
+const LAZY_ROUTE_WAIT = { timeout: 5000 };
+
 // The route pages receive the dashboard logic as props; stubs suffice to check
 // which page renders at which path.
 function renderAt(path, props = {}) {
@@ -185,7 +199,7 @@ describe('AppRoutes', () => {
 
   it('renders the reports page at /analysis/reports', async () => {
     renderAt('/analysis/reports', baseProps);
-    expect(await screen.findByText(/No results yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No results yet/, {}, LAZY_ROUTE_WAIT)).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Session results' })).toBeInTheDocument();
   });
 
@@ -199,21 +213,21 @@ describe('AppRoutes', () => {
 
     unmount();
     renderAt('/analysis/reports', baseProps);
-    const emptyState = await screen.findByText(/No results yet/);
+    const emptyState = await screen.findByText(/No results yet/, {}, LAZY_ROUTE_WAIT);
     const resultsDescription = screen.getByText(/All analysis outputs from this session/);
     expect(resultsDescription.closest('.tab-primary-tile')).toBeNull();
     expect(emptyState.closest('.tab-primary-tile')).not.toBeNull();
 
     unmount();
     renderAt('/databases', baseProps);
-    expect(await screen.findByText(/No active database loaded\./)).toBeInTheDocument();
+    expect(await screen.findByText(/No active database loaded\./, {}, LAZY_ROUTE_WAIT)).toBeInTheDocument();
     const databaseDescription = screen.getByText(/Overview and visual summaries of the active resistance database/);
     expect(databaseDescription.closest('.tab-primary-tile')).toBeNull();
   });
 
   it('renders the database dashboard at /databases', async () => {
     renderAt('/databases', baseProps);
-    expect(await screen.findByText(/No active database loaded\./)).toBeInTheDocument();
+    expect(await screen.findByText(/No active database loaded\./, {}, LAZY_ROUTE_WAIT)).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Database Dashboard' })).toBeInTheDocument();
   });
 
@@ -221,19 +235,19 @@ describe('AppRoutes', () => {
     renderAt('/databases/mutations', baseProps);
     await waitFor(() => {
       expect(document.querySelector('.tab-primary-tile')).not.toBeNull();
-    });
+    }, LAZY_ROUTE_WAIT);
     expect(screen.getByRole('heading', { level: 1, name: 'Browse mutations' })).toBeInTheDocument();
   });
 
   it('renders compare at /databases/compare', async () => {
     renderAt('/databases/compare', baseProps);
-    expect(await screen.findByRole('heading', { level: 2, name: 'Rule overlap' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Rule overlap' }, LAZY_ROUTE_WAIT)).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Compare databases' })).toBeInTheDocument();
   });
 
   it('renders about at /about', async () => {
     renderAt('/about', baseProps);
-    expect(await screen.findByText(/about resistanceprofiler/i)).toBeInTheDocument();
+    expect(await screen.findByText(/about resistanceprofiler/i, {}, LAZY_ROUTE_WAIT)).toBeInTheDocument();
   });
 
   it('renders a 404 page for unknown routes', async () => {
