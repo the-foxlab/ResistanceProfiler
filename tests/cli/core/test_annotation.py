@@ -1045,688 +1045,75 @@ class TestQueryCodonSourceBinding:
 # ─── Mid-codon in-frame indel splitting ───────────────────────────────
 
 class TestMidCodonInframeIndelSplit:
-    """
-    Mid-codon in-frame indels produce missense + indel annotations
-    instead of a single inframe_complex annotation.
-    """
-
-    # ── helpers ────────────────────────────────────────────────────────
+    """Mid-codon in-frame indels split into anchor codon change + indel annotations."""
 
     @staticmethod
-    def _fwd_feature(nt_sequence: str = 'ATGGGGTTT') -> FeatureRecord:
-        """Forward-strand feature. Default: ATG GGG TTT → M G F."""
+    def _feature(nt_sequence: str = 'ATGGGGTTT', strand: str = '+') -> FeatureRecord:
         return FeatureRecord(
             id=1, reference_id=1, name='feature', protein='P',
-            start=0, end=len(nt_sequence), strand='+', codon_start=0,
+            start=0, end=len(nt_sequence), strand=strand, codon_start=0,
             nt_sequence=nt_sequence,
         )
 
-    @staticmethod
-    def _rev_feature(nt_sequence: str = 'ATGGGGTTT') -> FeatureRecord:
-        """Minus-strand feature. nt_sequence is in coding orientation."""
-        return FeatureRecord(
-            id=1, reference_id=1, name='feature', protein='P',
-            start=0, end=len(nt_sequence), strand='-', codon_start=0,
-            nt_sequence=nt_sequence,
-        )
+    @pytest.mark.parametrize(
+        ('seq', 'strand', 'pos', 'ref', 'alt', 'query_ref_codon', 'expected'),
+        [
+            # Forward insertions
+            pytest.param('ATGGGGTTT', '+', 1, 'T', 'TGGG', '', [('insertion', 0, 'M', 'MG', None, None)], id='fwd_ins_frame1_syn_anchor'),
+            pytest.param('ATGGGGTTT', '+', 3, 'G', 'GCCC', '', [('missense', 1, 'G', 'A', 'GGG', 'GCC'), ('insertion', 1, 'G', 'GR', None, None)], id='fwd_ins_frame0_missense'),
+            pytest.param('ATGAAAGGG', '+', 4, 'A', 'ACCC', '', [('missense', 1, 'K', 'N', None, None), ('insertion', 1, 'K', 'KP', None, None)], id='fwd_ins_frame1_missense'),
+            pytest.param('ATGTGGAAG', '+', 3, 'T', 'TAAG', '', [('stop_gained', 1, 'W', '*', 'TGG', 'TAA'), ('insertion', 1, 'W', 'WG', None, None)], id='fwd_ins_frame0_stop_gained'),
+            pytest.param('ATGAAAGGG', '+', 4, 'A', 'ACCCCCC', '', [('missense', 1, 'K', 'N', None, None), ('insertion', 1, 'K', 'KPP', None, None)], id='fwd_ins_6nt'),
+            pytest.param('ATGGGGTTT', '+', 6, 'T', 'TCCC', '', [('missense', 2, 'F', 'S', None, None), ('insertion', 2, 'F', 'FL', None, None)], id='fwd_ins_near_cds_end'),
+            pytest.param('ATGGGGTTT', '+', 3, 'G', 'GCCC', 'AGG', [('missense', 1, 'R', 'T', 'AGG', 'ACC'), ('insertion', 1, 'R', 'RR', None, None)], id='fwd_ins_query_ref_codon'),
+            pytest.param('ATGAAAGGG', '+', 0, 'A', 'ATAA', '', [('start_lost', 0, 'M', 'I', None, None), ('insertion', 0, 'M', 'MM', None, None)], id='fwd_ins_start_lost'),
+            # Forward deletions
+            pytest.param('ATGGGGTTT', '+', 1, 'TGGG', 'T', '', [('deletion', 0, 'MG', 'M', None, None)], id='fwd_del_frame1_syn_anchor'),
+            pytest.param('ATGCGAAAA', '+', 3, 'CGAA', 'C', '', [('missense', 1, 'R', 'Q', 'CGA', 'CAA'), ('deletion', 1, 'RK', 'R', None, None)], id='fwd_del_frame0_missense'),
+            pytest.param('ATGATGCAATTTAAA', '+', 4, 'TGCA', 'T', '', [('missense', 1, 'M', 'I', 'ATG', 'ATA'), ('deletion', 1, 'MQ', 'M', None, None)], id='fwd_del_frame1_missense'),
+            pytest.param('ATGATGCAATTTAAA', '+', 4, 'TGCAATT', 'T', '', [('missense', 1, 'M', 'I', None, None), ('deletion', 1, 'MQF', 'M', None, None)], id='fwd_del_6nt'),
+            pytest.param('ATGGGGTTT', '+', 3, 'GGGT', 'G', '', [('missense', 1, 'G', 'V', None, None), ('deletion', 1, 'GF', 'G', None, None)], id='fwd_del_near_cds_end'),
+            pytest.param('ATGGGGTTT', '+', 1, 'TGGG', 'T', 'ATA', [('missense', 0, 'I', 'M', 'ATA', 'ATG'), ('deletion', 0, 'IG', 'I', None, None)], id='fwd_del_query_ref_codon'),
+            pytest.param('ATGAAAGGG', '+', 0, 'ATGA', 'A', '', [('start_lost', 0, 'M', 'K', None, None), ('deletion', 0, 'MK', 'M', None, None)], id='fwd_del_start_lost'),
+            # Minus strand
+            pytest.param('ATGGGGTTT', '-', 6, 'C', 'CTTG', '', [('start_lost', 0, 'M', 'I', None, None), ('insertion', 0, 'M', 'MK', None, None)], id='rev_ins_start_lost'),
+            pytest.param('ATGGGGTTT', '-', 3, 'CCCC', 'C', '', [('deletion', 0, 'MG', 'M', None, None)], id='rev_del_syn_anchor'),
+        ],
+    )
+    def test_mid_codon_inframe_indel_split_matrix(
+        self,
+        seq: str,
+        strand: str,
+        pos: int,
+        ref: str,
+        alt: str,
+        query_ref_codon: str,
+        expected: list[tuple[str, int, str, str, str | None, str | None]],
+    ) -> None:
+        feat = self._feature(seq, strand=strand)
+        var = VariantCall(chrom='c', pos=pos, ref=ref, alt=alt, allele_freq=0.9, depth=100, query_ref_codon=query_ref_codon)
+        results = annotate_variants([var], [feat])
+        assert len(results) == len(expected)
+        by_cons = {a.consequence: a for a in results}
+        assert len(by_cons) == len(expected)
+        for cons, cpos, ref_aa, alt_aa, ref_c, alt_c in expected:
+            ann = by_cons[cons]
+            assert (ann.codon_pos, ann.ref_aa, ann.alt_aa) == (cpos, ref_aa, alt_aa)
+            if ref_c is not None:
+                assert ann.ref_codon == ref_c
+            if alt_c is not None:
+                assert ann.alt_codon == alt_c
 
-    # ── forward-strand insertion tests ─────────────────────────────────
-
-    def test_inframe_insertion_mid_codon_frame1_synonymous_anchor(self) -> None:
-        """
-        3-nt insertion at frame_offset=1 where anchor codon does NOT change.
-
-        Feature: ATGGGGTTT (M G F), pos=1, ref='T', alt='TGGG'
-        Anchor codon 0 = ATG → M, preserved=2 (AT)
-        Inserted bases (coding) = GGG
-        Query anchor codon = AT + G = ATG → M (synonymous)
-        Insertion payload: GG + displaced G = GGG → G
-        → Only insertion annotation: ref_aa=M, alt_aa=MG
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=1, ref='T', alt='TGGG', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 1
-        ann = results[0]
-        assert ann.consequence == 'insertion'
-        assert ann.codon_pos == 0
-        assert ann.ref_aa == 'M'
-        assert ann.alt_aa == 'MG'
-
-    def test_inframe_insertion_mid_codon_frame0_missense_anchor(self) -> None:
-        """
-        3-nt insertion at frame_offset=0 where anchor codon changes.
-
-        Feature: ATGGGGTTT (M G F), pos=3, ref='G', alt='GCCC'
-        Anchor codon 1 = GGG → G, preserved=1 (G)
-        Inserted bases = CCC
-        Query anchor codon = G + CC = GCC → A
-        → Missense: G→A at codon 1
-        → Insertion: ref_aa=G, alt_aa=GR (payload: C + displaced GG = CGG → R)
-        """
-        feature = self._fwd_feature()
+    def test_split_annotations_invariants_and_gapped_query_ref_codon_fallback(self) -> None:
         var = VariantCall(chrom='c', pos=3, ref='G', alt='GCCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
+        results = annotate_variants([var], [self._feature()])
         assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(missense) == 1
-        assert len(insertion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'G'
-        assert m.alt_aa == 'A'
-        assert m.ref_codon == 'GGG'
-        assert m.alt_codon == 'GCC'
-
-        i = insertion[0]
-        assert i.codon_pos == 1
-        assert i.ref_aa == 'G'
-        assert i.alt_aa == 'GR'
-
-    def test_inframe_insertion_mid_codon_frame1_missense_anchor(self) -> None:
-        """
-        3-nt insertion at frame_offset=1 where anchor codon changes.
-
-        Feature: ATGAAAGGG (M K G), pos=4, ref='A', alt='ACCC'
-        Anchor codon 1 = AAA → K, preserved=2 (AA)
-        Inserted bases = CCC
-        Query anchor codon = AA + C = AAC → N
-        → Missense: K→N at codon 1
-        → Insertion: ref_aa=K, alt_aa=KP (payload: CC + displaced A = CCA → P)
-        """
-        feature = self._fwd_feature('ATGAAAGGG')
-        var = VariantCall(chrom='c', pos=4, ref='A', alt='ACCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(missense) == 1
-        assert len(insertion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'K'
-        assert m.alt_aa == 'N'
-
-        i = insertion[0]
-        assert i.codon_pos == 1
-        assert i.ref_aa == 'K'
-        assert i.alt_aa == 'KP'
-
-    def test_inframe_insertion_mid_codon_frame0_stop_gained(self) -> None:
-        """
-        3-nt insertion at frame_offset=0 where anchor codon becomes a stop codon.
-
-        Feature: ATGTGGAAG (M W K), pos=3, ref='T', alt='TAAG'
-        Anchor codon 1 = TGG → W, preserved=1 (T)
-        Inserted bases = AAG
-        Query anchor codon = T + AA = TAA → * (stop)
-        → stop_gained: W→* at codon 1
-        → Insertion: ref_aa=W, alt_aa=WG (payload: G + displaced GG = GGG → G)
-        """
-        feature = self._fwd_feature('ATGTGGAAG')
-        var = VariantCall(chrom='c', pos=3, ref='T', alt='TAAG', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        stop = [a for a in results if a.consequence == 'stop_gained']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(stop) == 1
-        assert len(insertion) == 1
-
-        s = stop[0]
-        assert s.codon_pos == 1
-        assert s.ref_aa == 'W'
-        assert s.alt_aa == '*'
-        assert s.ref_codon == 'TGG'
-        assert s.alt_codon == 'TAA'
-
-        i = insertion[0]
-        assert i.codon_pos == 1
-        assert i.ref_aa == 'W'
-        assert i.alt_aa == 'WG'
-
-    def test_inframe_insertion_mid_codon_6nt(self) -> None:
-        """
-        6-nt insertion at frame_offset=1 produces 2 inserted AAs.
-
-        Feature: ATGAAAGGG (M K G), pos=4, ref='A', alt='ACCCCCC'
-        Anchor codon 1 = AAA → K, preserved=2 (AA)
-        Inserted bases = CCCCCC (6 bases)
-        Query anchor codon = AA + C = AAC → N
-        → Missense: K→N at codon 1
-        → Insertion: ref_aa=K, alt_aa=KPP
-          (payload: CCCCC + displaced A = CCCCCA → CCC|CCA → P|P → PP)
-        """
-        feature = self._fwd_feature('ATGAAAGGG')
-        var = VariantCall(chrom='c', pos=4, ref='A', alt='ACCCCCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(missense) == 1
-        assert len(insertion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'K'
-        assert m.alt_aa == 'N'
-
-        i = insertion[0]
-        assert i.codon_pos == 1
-        assert i.ref_aa == 'K'
-        assert i.alt_aa == 'KPP'
-
-    # ── forward-strand deletion tests ──────────────────────────────────
-
-    def test_inframe_deletion_mid_codon_frame1_synonymous_anchor(self) -> None:
-        """
-        3-nt deletion at frame_offset=1 where anchor codon does NOT change.
-
-        Feature: ATGGGGTTT (M G F), pos=1, ref='TGGG', alt='T'
-        Anchor codon 0 = ATG → M, preserved=2 (AT)
-        Deleted bases = GGG
-        Query anchor codon = AT + G(5) = ATG → M (synonymous)
-        Deleted codons: 1 (GGG → G)
-        → Only deletion annotation: ref_aa=MG, alt_aa=M
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=1, ref='TGGG', alt='T', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 1
-        ann = results[0]
-        assert ann.consequence == 'deletion'
-        assert ann.codon_pos == 0
-        assert ann.ref_aa == 'MG'
-        assert ann.alt_aa == 'M'
-
-    def test_inframe_deletion_mid_codon_frame0_missense_anchor(self) -> None:
-        """
-        3-nt deletion at frame_offset=0 where anchor codon changes.
-
-        Feature: ATGCGAAAA (M R K), pos=3, ref='CGAA', alt='C'
-        Anchor codon 1 = CGA → R, preserved=1 (C)
-        Deleted bases = GAA
-        Query anchor codon = C + A(7) + A(8) = CAA → Q
-        → Missense: R→Q at codon 1
-        → Deletion: ref_aa=RK, alt_aa=R (deleted codon 2: AAA → K)
-        """
-        feature = self._fwd_feature('ATGCGAAAA')
-        var = VariantCall(chrom='c', pos=3, ref='CGAA', alt='C', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        deletion = [a for a in results if a.consequence == 'deletion']
-        assert len(missense) == 1
-        assert len(deletion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'R'
-        assert m.alt_aa == 'Q'
-        assert m.ref_codon == 'CGA'
-        assert m.alt_codon == 'CAA'
-
-        d = deletion[0]
-        assert d.codon_pos == 1
-        assert d.ref_aa == 'RK'
-        assert d.alt_aa == 'R'
-
-    def test_inframe_deletion_mid_codon_frame1_missense_anchor(self) -> None:
-        """
-        3-nt deletion at frame_offset=1 where anchor codon changes.
-
-        Feature: ATGATGCAATTTAAA (M M Q F K), pos=4, ref='TGCA', alt='T'
-        Anchor codon 1 = ATG → M, preserved=2 (AT)
-        Deleted bases = GCA
-        Query anchor codon = AT + A(8) = ATA → I
-        → Missense: M→I at codon 1
-        → Deletion: ref_aa=MQ, alt_aa=M (deleted codon 2: CAA → Q)
-        """
-        feature = self._fwd_feature('ATGATGCAATTTAAA')
-        var = VariantCall(chrom='c', pos=4, ref='TGCA', alt='T', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        deletion = [a for a in results if a.consequence == 'deletion']
-        assert len(missense) == 1
-        assert len(deletion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'M'
-        assert m.alt_aa == 'I'
-        assert m.ref_codon == 'ATG'
-        assert m.alt_codon == 'ATA'
-
-        d = deletion[0]
-        assert d.codon_pos == 1
-        assert d.ref_aa == 'MQ'
-        assert d.alt_aa == 'M'
-
-    def test_inframe_deletion_mid_codon_6nt(self) -> None:
-        """
-        6-nt deletion at frame_offset=1 removes 2 codons.
-
-        Feature: ATGATGCAATTTAAA (M M Q F K), pos=4, ref='TGCAATT', alt='T'
-        Anchor codon 1 = ATG → M, preserved=2 (AT)
-        Deleted bases = GCAATT (6 bases)
-        Query anchor codon = AT + A(11) = ATA → I
-        → Missense: M→I at codon 1
-        → Deletion: ref_aa=MQF, alt_aa=M (deleted codons 2-3: CAA→Q, TTT→F)
-        """
-        feature = self._fwd_feature('ATGATGCAATTTAAA')
-        # pos=4, ref='TGCAATT' = T(4)G(5)C(6)A(7)A(8)T(9)T(10), alt='T'
-        # Deleted bases = GCAATT (6 bases)
-        var = VariantCall(chrom='c', pos=4, ref='TGCAATT', alt='T', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        deletion = [a for a in results if a.consequence == 'deletion']
-        assert len(missense) == 1
-        assert len(deletion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'M'
-        assert m.alt_aa == 'I'
-
-        d = deletion[0]
-        assert d.codon_pos == 1
-        assert d.ref_aa == 'MQF'
-        assert d.alt_aa == 'M'
-
-    # ── negative-strand tests ──────────────────────────────────────────
-
-    def test_inframe_insertion_mid_codon_negative_strand(self) -> None:
-        """
-        3-nt mid-codon insertion on minus strand.
-
-        Feature: ATGGGGTTT (M G F) on '-' strand.
-        Genomic: AAACCCCAT (revcomp of ATGGGGTTT)
-
-        For frame_offset=1 in codon 0, anchor_coding_pos=1.
-        On '-' strand: anchor_coding_pos = coding_variant_pos - ref_len.
-        For insertion (ref_len=1): coding_variant_pos = 2.
-        Genomic pos for cds_pos=2: (9-1) - 2 = 6 (C in genomic).
-
-        Insert 'CAA' in coding orientation → genomic insertion = revcomp('CAA') = 'TTG'
-        VCF: pos=6, ref='C', alt='CTTG'
-
-        Anchor codon 0 = ATG → M, preserved=2 (AT)
-        Inserted bases (coding) = CAA
-        Query anchor codon = AT + C = ATC → I
-        → start_lost: M→I at codon 0 (start codon disrupted)
-        → Insertion: ref_aa=M, alt_aa=MK (payload: AA + displaced G = AAG → K)
-        """
-        feature = self._rev_feature()
-        var = VariantCall(chrom='c', pos=6, ref='C', alt='CTTG', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        anchor_change = [a for a in results if a.consequence == 'start_lost']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(anchor_change) == 1
-        assert len(insertion) == 1
-
-        m = anchor_change[0]
-        assert m.codon_pos == 0
-        assert m.ref_aa == 'M'
-        assert m.alt_aa == 'I'
-
-        i = insertion[0]
-        assert i.codon_pos == 0
-        assert i.ref_aa == 'M'
-        assert i.alt_aa == 'MK'
-
-    def test_inframe_deletion_mid_codon_negative_strand(self) -> None:
-        """
-        3-nt mid-codon deletion on minus strand.
-
-        Feature: ATGGGGTTT (M G F) on '-' strand.
-        Genomic: AAACCCCAT
-
-        For frame_offset=1 in codon 0, anchor_coding_pos=1.
-        On '-' strand: anchor_coding_pos = coding_variant_pos - ref_len.
-        For deletion (ref_len=4): coding_variant_pos = 5.
-        Genomic pos for cds_pos=5: (9-1) - 5 = 3 (C in genomic).
-
-        VCF: pos=3, ref='CCCC', alt='C'
-        Genomic at pos 3,4,5,6 = C,C,C,C → deleted CCC at pos 4,5,6
-        Deleted bases (coding) = revcomp('CCC') = 'GGG'
-
-        Anchor codon 0 = ATG → M, preserved=2 (AT)
-        Query anchor codon = AT + G(5) = ATG → M (synonymous)
-        Deleted codons: 1 (GGG → G)
-        → Only deletion annotation: ref_aa=MG, alt_aa=M
-        """
-        feature = self._rev_feature()
-        var = VariantCall(chrom='c', pos=3, ref='CCCC', alt='C', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 1
-        ann = results[0]
-        assert ann.consequence == 'deletion'
-        assert ann.codon_pos == 0
-        assert ann.ref_aa == 'MG'
-        assert ann.alt_aa == 'M'
-
-    # ── edge cases ─────────────────────────────────────────────────────
-
-    def test_mid_codon_insertion_near_cds_end(self) -> None:
-        """
-        Mid-codon insertion in the last codon still produces valid annotations.
-
-        Feature: ATGGGGTTT (M G F), pos=6, ref='T', alt='TCCC'
-        pos=6 is the first base of codon 2 (TTT → F), frame_offset=0
-        Anchor codon 2 = TTT → F, preserved=1 (T)
-        Inserted bases = CCC
-        Query anchor codon = T + CC = TCC → S
-        → Missense: F→S at codon 2
-        → Insertion: ref_aa=F, alt_aa=FL (payload: C + displaced TT = CTT → L)
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=6, ref='T', alt='TCCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(missense) == 1
-        assert len(insertion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 2
-        assert m.ref_aa == 'F'
-        assert m.alt_aa == 'S'
-
-        i = insertion[0]
-        assert i.codon_pos == 2
-        assert i.ref_aa == 'F'
-        assert i.alt_aa == 'FL'
-
-    def test_mid_codon_deletion_near_cds_end(self) -> None:
-        """
-        Mid-codon deletion in the penultimate codon.
-
-        Feature: ATGGGGTTT (M G F), pos=3, ref='GGGT', alt='G'
-        pos=3 is the first base of codon 1 (GGG → G), frame_offset=0
-        Anchor codon 1 = GGG → G, preserved=1 (G)
-        Deleted bases = GGT (pos 4,5,6)
-        Query anchor codon = G + T(7) + T(8) = GTT → V
-        → Missense: G→V at codon 1
-        → Deletion: ref_aa=GF, alt_aa=G (deleted codon 2: TTT → F)
-        """
-        feature = self._fwd_feature()
-        # pos=3, ref='GGGT' means G(3)G(4)G(5)T(6), alt='G'
-        # Deleted bases = GGT (pos 4,5,6)
-        var = VariantCall(chrom='c', pos=3, ref='GGGT', alt='G', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        deletion = [a for a in results if a.consequence == 'deletion']
-        assert len(missense) == 1
-        assert len(deletion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'G'
-        assert m.alt_aa == 'V'
-
-        d = deletion[0]
-        assert d.codon_pos == 1
-        assert d.ref_aa == 'GF'
-        assert d.alt_aa == 'G'
-
-    def test_mid_codon_insertion_with_query_ref_codon(self) -> None:
-        """
-        Mid-codon insertion uses query_ref_codon for the anchor AA in both annotations.
-
-        Feature: ATGGGGTTT (M G F), pos=3, ref='G', alt='GCCC'
-        Internal codon 1 = GGG → G; query_ref_codon = 'AGG' → R
-        The missense annotation uses query_ref_codon for ref_codon and ref_aa.
-        The query anchor codon is reconstructed from the query_ref_codon + insertion.
-        The insertion annotation uses the query anchor AA (R) as ref_aa.
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(
-            chrom='c', pos=3, ref='G', alt='GCCC',
-            allele_freq=0.9, depth=100, query_ref_codon='AGG',
-        )
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(missense) == 1
-        assert len(insertion) == 1
-
-        # Missense uses query ref codon for ref_codon and ref_aa
-        m = missense[0]
-        assert m.codon_pos == 1
-        assert m.ref_aa == 'R'  # from query AGG → R
-        # Query anchor codon from AGG with CC at pos 1,2: ACC → T
-        assert m.alt_aa == 'T'
-        assert m.ref_codon == 'AGG'  # query ref codon
-        assert m.alt_codon == 'ACC'
-
-        # Insertion uses query anchor AA
-        i = insertion[0]
-        assert i.codon_pos == 1
-        assert i.ref_aa == 'R'  # from query AGG → R
-        assert i.alt_aa == 'RR'  # R + inserted AA (payload: C + displaced GG = CGG → R)
-
-    def test_mid_codon_deletion_with_query_ref_codon(self) -> None:
-        """
-        Mid-codon deletion uses query_ref_codon for the anchor AA.
-
-        Feature: ATGGGGTTT (M G F), pos=1, ref='TGGG', alt='T'
-        Internal codon 0 = ATG → M; query_ref_codon = 'ATA' → I
-        The query anchor codon is reconstructed: AT + G(5) = ATG → M.
-        Since I ≠ M, a missense annotation is emitted.
-        The deletion annotation uses the query anchor AA (I) as ref_aa.
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(
-            chrom='c', pos=1, ref='TGGG', alt='T',
-            allele_freq=0.9, depth=100, query_ref_codon='ATA',
-        )
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        missense = [a for a in results if a.consequence == 'missense']
-        deletion = [a for a in results if a.consequence == 'deletion']
-        assert len(missense) == 1
-        assert len(deletion) == 1
-
-        m = missense[0]
-        assert m.codon_pos == 0
-        assert m.ref_aa == 'I'  # from query ATA → I
-        assert m.alt_aa == 'M'  # reconstructed ATG → M
-        assert m.ref_codon == 'ATA'
-        assert m.alt_codon == 'ATG'
-
-        d = deletion[0]
-        assert d.codon_pos == 0
-        # Query anchor codon ATA → I, deleted codon GGG → G
-        assert d.ref_aa == 'IG'
-        assert d.alt_aa == 'I'
-
-    def test_mid_codon_insertion_synonymous_anchor_only_insertion(self) -> None:
-        """
-        When the anchor codon change is synonymous, only the insertion annotation is emitted.
-
-        Feature: ATGGGGTTT (M G F), pos=1, ref='T', alt='TGGG'
-        Anchor codon 0 = ATG → M, preserved=2 (AT)
-        Query anchor codon = AT + G = ATG → M (synonymous)
-        → Only insertion: ref_aa=M, alt_aa=MG
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=1, ref='T', alt='TGGG', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        # Only insertion, no missense (anchor codon is synonymous)
-        assert len(results) == 1
-        ann = results[0]
-        assert ann.consequence == 'insertion'
-        assert ann.ref_aa == 'M'
-        assert ann.alt_aa == 'MG'
-
-    def test_mid_codon_deletion_synonymous_anchor_only_deletion(self) -> None:
-        """
-        When the anchor codon change is synonymous, only the deletion annotation is emitted.
-
-        Feature: ATGGGGTTT (M G F), pos=1, ref='TGGG', alt='T'
-        Anchor codon 0 = ATG → M, preserved=2 (AT)
-        Query anchor codon = AT + G(5) = ATG → M (synonymous)
-        → Only deletion: ref_aa=MG, alt_aa=M
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=1, ref='TGGG', alt='T', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        # Only deletion, no missense (anchor codon is synonymous)
-        assert len(results) == 1
-        ann = results[0]
-        assert ann.consequence == 'deletion'
-        assert ann.ref_aa == 'MG'
-        assert ann.alt_aa == 'M'
-
-    def test_mid_codon_insertion_start_lost(self) -> None:
-        """
-        Mid-codon insertion at codon 0 where anchor codon change loses the start codon.
-
-        Feature: ATGAAAGGG (M K G), pos=0, ref='A', alt='ATAA'
-        pos=0 is the first base of codon 0 (ATG → M), frame_offset=0
-        Anchor codon 0 = ATG → M, preserved=1 (A)
-        Inserted bases = TAA
-        Query anchor codon = A + TA = ATA → I
-        → start_lost: M→I at codon 0
-        → Insertion: ref_aa=M, alt_aa=MM (payload: A + displaced TG = ATG → M)
-        """
-        feature = self._fwd_feature('ATGAAAGGG')
-        var = VariantCall(chrom='c', pos=0, ref='A', alt='ATAA', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        start_lost = [a for a in results if a.consequence == 'start_lost']
-        insertion = [a for a in results if a.consequence == 'insertion']
-        assert len(start_lost) == 1
-        assert len(insertion) == 1
-
-        s = start_lost[0]
-        assert s.codon_pos == 0
-        assert s.ref_aa == 'M'
-        assert s.alt_aa == 'I'
-
-        i = insertion[0]
-        assert i.codon_pos == 0
-        assert i.ref_aa == 'M'
-        assert i.alt_aa == 'MM'
-
-    def test_mid_codon_deletion_start_lost(self) -> None:
-        """
-        Mid-codon deletion at codon 0 where anchor codon change loses the start codon.
-
-        Feature: ATGAAAGGG (M K G), pos=0, ref='ATGA', alt='A'
-        pos=0, frame_offset=0, preserved=1 (A)
-        Deleted bases = TGA
-        Query anchor codon = A + A(4) + A(5) = AAA → K
-        → start_lost: M→K at codon 0
-        → Deletion: ref_aa=MK, alt_aa=M (deleted codon 1: AAA → K)
-        """
-        feature = self._fwd_feature('ATGAAAGGG')
-        var = VariantCall(chrom='c', pos=0, ref='ATGA', alt='A', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        start_lost = [a for a in results if a.consequence == 'start_lost']
-        deletion = [a for a in results if a.consequence == 'deletion']
-        assert len(start_lost) == 1
-        assert len(deletion) == 1
-
-        s = start_lost[0]
-        assert s.codon_pos == 0
-        assert s.ref_aa == 'M'
-        assert s.alt_aa == 'K'
-
-        d = deletion[0]
-        assert d.codon_pos == 0
-        assert d.ref_aa == 'MK'
-        assert d.alt_aa == 'M'
-
-    def test_both_split_annotations_share_same_variant(self) -> None:
-        """
-        Both annotations from a split mid-codon indel reference the same VariantCall.
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=3, ref='G', alt='GCCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        # Both annotations must reference the same variant object
-        assert results[0].variant is var
-        assert results[1].variant is var
-
-    def test_both_split_annotations_share_same_codon_pos(self) -> None:
-        """
-        Both annotations from a split mid-codon indel have the same codon_pos.
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=3, ref='G', alt='GCCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        assert len(results) == 2
-        assert results[0].codon_pos == results[1].codon_pos
-        assert results[0].codon_pos == 1
-
-    def test_split_annotations_not_combined_snp_event(self) -> None:
-        """
-        Split mid-codon indel annotations are NOT marked as combined SNP events.
-        """
-        feature = self._fwd_feature()
-        var = VariantCall(chrom='c', pos=3, ref='G', alt='GCCC', allele_freq=0.9, depth=100)
-        results = annotate_variants([var], [feature])
-
-        for ann in results:
-            assert ann.is_combined_codon_event is False
-
-    def test_snp_with_gapped_query_ref_codon_uses_internal_cds(self) -> None:
-        """
-        When a SNP shares a codon with a deletion, query_ref_codon may contain gaps.
-        The SNP should fall back to the internal CDS codon for alt_aa computation.
-
-        Feature: ATGCAAGTTTAA (M Q V *)
-        Codon 1 = CAA → Q
-        SNP at position 3 (first base of codon 1): C→G
-        Gapped query_ref_codon = 'G--' (positions 4,5 are gaps from deletion)
-        With fix: query_ref_codon is cleared, falls back to internal CAA
-        alt_codon = GAA → E, so Q1E (missense)
-        """
-        feature = self._fwd_feature('ATGCAAGTTTAA')
-        var = VariantCall(
-            chrom='c', pos=3, ref='C', alt='G',
-            allele_freq=0.9, depth=100,
-            query_ref_codon='G--',
-        )
-        results = annotate_variants([var], [feature])
-        assert len(results) == 1
-        ann = results[0]
-        assert ann.consequence == 'missense'
-        assert ann.ref_aa == 'Q'
-        assert ann.alt_aa == 'E'
-        assert ann.codon_pos == 1
+        assert all(a.variant is var and a.codon_pos == 1 and a.is_combined_codon_event is False for a in results)
+
+        gap_var = VariantCall(chrom='c', pos=3, ref='C', alt='G', allele_freq=0.9, depth=100, query_ref_codon='G--')
+        gap_res = annotate_variants([gap_var], [self._feature('ATGCAAGTTTAA')])
+        assert len(gap_res) == 1
+        assert (gap_res[0].consequence, gap_res[0].codon_pos, gap_res[0].ref_aa, gap_res[0].alt_aa) == ('missense', 1, 'Q', 'E')
 
 
 # ─── Combined codon event display fields ─────────────────────────────

@@ -1,7 +1,8 @@
-"""
-Tests for resistance rule loading and matching.
-"""
+"""Tests for resistance rule loading, matching, combined states, formula evaluation, and Fréchet bounds."""
 
+from __future__ import annotations
+
+import itertools
 import textwrap
 from pathlib import Path
 
@@ -10,8 +11,11 @@ from typer.testing import CliRunner
 
 from respro.cli.init import init_project
 from respro.cli.main import app
-from respro.core.frechet import frechet_and_bound as _frechet_and_bound
+from respro.core.combined_snp import _compute_codon_frechet_states
+from respro.core.frechet import frechet_and_bound
 from respro.core.rules import (
+    _indel_anchor_mismatch_warning,
+    _matches_rule_alleles,
     match_formula_rules,
     match_rules,
 )
@@ -22,1851 +26,507 @@ from respro.db.models import (
     ResistanceRule,
     ResistanceRuleSet,
     ResistanceRuleSetMember,
-    VariantCall,
 )
 from respro.db.rules_queries import load_rules
 from respro.db.schema import open_project_db
 from tests.conftest import TINY_REF_SEQ, write_genbank
+from tests.helpers.models import make_annotation, make_rule, make_variant
 
 
-class TestLoadRules:
-    def test_loads_from_db(self, project_db: Path):
-        conn = open_project_db(project_db)
-        rules = load_rules(conn, reference_id=1)
-        conn.close()
+def _formula_rule(
+    external_id: str,
+    mutation: str,
+    *,
+    rule_id: int = 1,
+    position: int = 1,
+    drug_id: int = 1,
+    is_internal: bool = True,
+) -> ResistanceRule:
+    return make_rule(
+        id=rule_id,
+        feature_name='gag',
+        drug_name='__formula_component__' if is_internal and drug_id == 0 else ('DrugA' if drug_id == 1 else 'DrugB'),
+        drug_id=drug_id or 1,
+        reference_identifier='',
+        position=position,
+        reference='K',
+        mutation=mutation,
+        external_id=external_id,
+        is_internal_formula_component=is_internal,
+    )
 
-        assert len(rules) == 1
-        rule = rules[0]
-        assert rule.feature_name == 'gag'
-        assert rule.drug_name == 'TestDrug'
-        assert rule.position == 1  # 0-based stored in DB (was 2 in 1-based TSV)
-        assert rule.reference == 'K'
-        assert rule.mutation == 'E'
-        assert rule.phenotype == 'resistant'
-        assert rule.reference_identifier == ''
-        assert rule.ic50 == ''
-        assert rule.publications == []
 
-
-class TestMatchRules:
-    def test_exact_match(self):
-        rule = ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='',
-            position=1, reference='K', mutation='E',  # 0-based
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,  # 0-based
-            ref_aa='K', alt_aa='E', consequence='missense',
-        )
-        result = match_rules([ann], [rule])
-        assert len(result) == 1
-        assert result[0].is_resistance_hit
-        assert result[0].rule_matches[0].drug_name == 'DrugA'
-
-    def test_no_match_wrong_position(self):
-        rule = ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='',
-            position=4, reference='K', mutation='E',  # 0-based, different pos
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,  # 0-based
-            ref_aa='K', alt_aa='E', consequence='missense',
-        )
-        result = match_rules([ann], [rule])
-        assert not result[0].is_resistance_hit
-
-    def test_no_match_synonymous(self):
-        rule = ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='',
-            position=1, reference='K', mutation='K',  # 0-based
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,  # 0-based
-            ref_aa='K', alt_aa='K', consequence='synonymous',
-        )
-        result = match_rules([ann], [rule])
-        assert not result[0].is_resistance_hit
-
-    def test_any_token_is_not_matched_as_wildcard(self):
-        rule = ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='',
-            position=1, reference='K', mutation='any',  # 0-based
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,  # 0-based
-            ref_aa='K', alt_aa='Q', consequence='missense',
-        )
-        result = match_rules([ann], [rule])
-        assert not result[0].is_resistance_hit
-
-    def test_stop_rule_star_is_not_wildcard(self):
-        rule = ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='',
-            position=1, reference='K', mutation='*',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,
-            ref_aa='K', alt_aa='Q', consequence='missense',
-        )
-        result = match_rules([ann], [rule])
-        assert not result[0].is_resistance_hit
-
-    def test_x_is_not_wildcard_in_stored_rules(self):
-        rule = ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='',
-            position=1, reference='K', mutation='x',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,
-            ref_aa='K', alt_aa='Q', consequence='missense',
-        )
-        result = match_rules([ann], [rule])
-        assert not result[0].is_resistance_hit
-
-    def test_multiple_drugs_same_position(self):
-        rules = [
-            ResistanceRule(
-                id=1, feature_name='gag', feature_id=1,
-                drug_name='DrugA', drug_id=1,
-                reference_identifier='',
-                position=1, reference='K', mutation='E',  # 0-based
-                phenotype='resistant',
-            ),
-            ResistanceRule(
-                id=2, feature_name='gag', feature_id=1,
-                drug_name='DrugB', drug_id=2,
-                reference_identifier='',
-                position=1, reference='K', mutation='E',  # 0-based
-                phenotype='intermediate',
-            ),
-        ]
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag', codon_pos=1,  # 0-based
-            ref_aa='K', alt_aa='E', consequence='missense',
-        )
-        result = match_rules([ann], rules)
-        assert len(result[0].rule_matches) == 2
-        drug_names = {m.drug_name for m in result[0].rule_matches}
-        assert drug_names == {'DrugA', 'DrugB'}
-
-    def test_deletion_rule_requires_full_reference_block(self):
-        rules = [
-            ResistanceRule(
-                id=1,
-                feature_name='gag',
-                feature_id=1,
-                drug_name='DrugA',
-                drug_id=1,
-                reference_identifier='',
-                position=4,
-                reference='YP',
-                mutation='Y',
-                phenotype='resistant',
-            ),
-            ResistanceRule(
-                id=2,
-                feature_name='gag',
-                feature_id=1,
-                drug_name='DrugB',
-                drug_id=2,
-                reference_identifier='',
-                position=4,
-                reference='YQ',
-                mutation='Y',
-                phenotype='resistant',
-            ),
-        ]
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='T', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='YP',
-            alt_aa='Y',
-            consequence='deletion',
-        )
-
-        result = match_rules([ann], rules)
-
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_matches[0].drug_name == 'DrugA'
-
-    def test_insertion_rule_matches_by_mutation_state(self):
-        rules = [
-            ResistanceRule(
-                id=1,
-                feature_name='gag',
-                feature_id=1,
-                drug_name='DrugA',
-                drug_id=1,
-                reference_identifier='',
-                position=4,
-                reference='A',
-                mutation='FG',
-                phenotype='resistant',
+def _formula_set(expression: str, members: list[ResistanceRule]) -> ResistanceRuleSet:
+    return ResistanceRuleSet(
+        id=1,
+        drug_name='DrugA',
+        drug_id=1,
+        phenotype='resistant',
+        clinical_phenotype='unknown',
+        group_name='Formula 1',
+        logic_expression=expression,
+        members=[
+            ResistanceRuleSetMember(
+                id=idx,
+                rule_set_id=1,
+                feature_name=r.feature_name,
+                feature_id=r.feature_id,
+                reference_identifier=r.reference_identifier,
+                position=r.position,
+                reference=r.reference,
+                mutation=r.mutation,
+                external_id=r.external_id,
             )
+            for idx, r in enumerate(members, start=1)
+            if r.external_id
+        ],
+    )
+
+
+def _matched_ann(
+    codon_pos: int,
+    ref_aa: str,
+    alt_aa: str,
+    rule: ResistanceRule | None = None,
+    *,
+    effect_lower: float = 0.9,
+    allele_freq: float | None = None,
+) -> AnnotatedVariant:
+    af = effect_lower if allele_freq is None else allele_freq
+    ann = make_annotation(
+        make_variant(chrom='ref', pos=codon_pos * 3, ref='A', alt='T', allele_freq=af, depth=100),
+        feature_name='gag',
+        codon_pos=codon_pos,
+        ref_aa=ref_aa,
+        alt_aa=alt_aa,
+        rule_matches=[rule] if rule is not None else [],
+    )
+    if rule is not None:
+        ann.rule_effect_aa_freq[rule.id] = effect_lower
+    return ann
+
+
+class TestLoadAndMatchRules:
+    """DB rule loading, exact/indel/frameshift/INS_any matching, and sentinel isolation."""
+
+    def test_loads_from_db(self, project_db: Path) -> None:
+        conn = open_project_db(project_db)
+        try:
+            rules = load_rules(conn, reference_id=1)
+        finally:
+            conn.close()
+        assert len(rules) == 1
+        r = rules[0]
+        assert (r.feature_name, r.drug_name, r.position, r.reference, r.mutation, r.phenotype) == (
+            'gag', 'TestDrug', 1, 'K', 'E', 'resistant',
+        )
+        assert (r.reference_identifier, r.ic50, r.publications) == ('', '', [])
+
+    @pytest.mark.parametrize(
+        ('rule_kw', 'ann_kw', 'expected_match'),
+        [
+            pytest.param({'position': 1, 'mutation': 'E'}, {'codon_pos': 1, 'alt_aa': 'E'}, True, id='exact_missense'),
+            pytest.param({'position': 4, 'mutation': 'E'}, {'codon_pos': 1, 'alt_aa': 'E'}, False, id='wrong_position'),
+            pytest.param({'position': 1, 'mutation': 'K'}, {'codon_pos': 1, 'alt_aa': 'K', 'consequence': 'synonymous'}, False, id='synonymous_skipped'),
+            pytest.param({'position': 1, 'mutation': 'any'}, {'codon_pos': 1, 'alt_aa': 'Q'}, False, id='any_not_wildcard'),
+            pytest.param({'position': 1, 'mutation': '*'}, {'codon_pos': 1, 'alt_aa': 'Q'}, False, id='star_not_wildcard'),
+            pytest.param({'position': 1, 'mutation': 'x'}, {'codon_pos': 1, 'alt_aa': 'Q'}, False, id='x_not_wildcard'),
+            pytest.param({'position': 4, 'reference': 'A', 'mutation': 'FG'}, {'codon_pos': 4, 'ref_aa': 'F', 'alt_aa': 'FG', 'consequence': 'insertion'}, True, id='insertion_by_state'),
+            pytest.param({'position': 4, 'reference': 'K', 'mutation': 'KfsX'}, {'codon_pos': 4, 'ref_aa': 'R', 'alt_aa': 'RfsX', 'consequence': 'frameshift'}, True, id='frameshift_anchor_differs'),
+            pytest.param({'position': 4, 'reference': 'K', 'mutation': 'KfsX'}, {'codon_pos': 4, 'ref_aa': 'K', 'alt_aa': 'E', 'consequence': 'missense'}, False, id='frameshift_rule_skips_missense'),
+            pytest.param({'position': 4, 'reference': 'F', 'mutation': 'INS_any'}, {'codon_pos': 4, 'ref_aa': 'F', 'alt_aa': 'FGG', 'consequence': 'insertion'}, True, id='ins_any_matches_insertion'),
+            pytest.param({'position': 4, 'reference': 'F', 'mutation': 'INS_any'}, {'codon_pos': 4, 'ref_aa': 'F', 'alt_aa': 'FfsX', 'consequence': 'frameshift'}, False, id='ins_any_skips_frameshift'),
+            pytest.param({'position': 4, 'reference': 'F', 'mutation': 'INS_any'}, {'codon_pos': 4, 'ref_aa': 'F', 'alt_aa': 'F', 'consequence': 'deletion'}, False, id='ins_any_skips_deletion'),
+        ],
+    )
+    def test_single_rule_matching(self, rule_kw: dict, ann_kw: dict, expected_match: bool) -> None:
+        rule = make_rule(reference_identifier='', **rule_kw)
+        ann = make_annotation(make_variant(chrom='ref', pos=12, allele_freq=0.9, depth=100), **ann_kw)
+        res = match_rules([ann], [rule])
+        assert res[0].is_resistance_hit is expected_match
+
+    def test_multiple_drugs_deletion_block_and_ins_any_precedence(self) -> None:
+        # Multiple drugs at same position.
+        ann = make_annotation(make_variant(chrom='ref', pos=4, allele_freq=0.9, depth=100), codon_pos=1)
+        rules = [
+            make_rule(id=1, drug_name='DrugA', drug_id=1, reference_identifier='', position=1),
+            make_rule(id=2, drug_name='DrugB', drug_id=2, reference_identifier='', position=1, phenotype='intermediate'),
         ]
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='T', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='F',
-            alt_aa='FG',
-            consequence='insertion',
-        )
+        assert {m.drug_name for m in match_rules([ann], rules)[0].rule_matches} == {'DrugA', 'DrugB'}
 
-        result = match_rules([ann], rules)
+        # Deletion rule requires full reference block.
+        del_ann = make_annotation(make_variant(chrom='ref', pos=12, allele_freq=0.9, depth=100), codon_pos=4, ref_aa='YP', alt_aa='Y', consequence='deletion')
+        del_rules = [
+            make_rule(id=1, drug_name='DrugA', drug_id=1, reference_identifier='', position=4, reference='YP', mutation='Y'),
+            make_rule(id=2, drug_name='DrugB', drug_id=2, reference_identifier='', position=4, reference='YQ', mutation='Y'),
+        ]
+        assert [m.drug_name for m in match_rules([del_ann], del_rules)[0].rule_matches] == ['DrugA']
 
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_matches[0].drug_name == 'DrugA'
+        # Specific insertion takes precedence over INS_any.
+        ins_ann = make_annotation(make_variant(chrom='ref', pos=12, allele_freq=0.9, depth=100), codon_pos=4, ref_aa='F', alt_aa='FGG', consequence='insertion')
+        ins_rules = [
+            make_rule(id=1, reference_identifier='', position=4, reference='F', mutation='FGG'),
+            make_rule(id=2, reference_identifier='', position=4, reference='F', mutation='INS_any'),
+        ]
+        assert [r.mutation for r in match_rules([ins_ann], ins_rules)[0].rule_matches] == ['FGG']
 
-    def test_insertion_rule_matches_by_payload_when_anchor_differs(self, caplog):
+    @pytest.mark.parametrize(
+        ('rule_ref', 'rule_mut', 'ann_ref', 'ann_alt', 'consequence'),
+        [
+            pytest.param('A', 'AG', 'R', 'RG', 'insertion', id='insertion_anchor_mismatch'),
+            pytest.param('AG', 'A', 'RG', 'R', 'deletion', id='deletion_anchor_mismatch'),
+        ],
+    )
+    def test_indel_payload_match_warns_on_anchor_mismatch(
+        self, caplog, rule_ref: str, rule_mut: str, ann_ref: str, ann_alt: str, consequence: str,
+    ) -> None:
         caplog.set_level('WARNING')
-        rule = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='A',
-            mutation='AG',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='T', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='R',
-            alt_aa='RG',
-            consequence='insertion',
-        )
-
-        result = match_rules([ann], [rule])
-
-        assert len(result[0].rule_matches) == 1
+        rule = make_rule(reference_identifier='', position=4, reference=rule_ref, mutation=rule_mut)
+        ann = make_annotation(make_variant(chrom='ref', pos=12, allele_freq=0.9, depth=100), codon_pos=4, ref_aa=ann_ref, alt_aa=ann_alt, consequence=consequence)
+        assert len(match_rules([ann], [rule])[0].rule_matches) == 1
         assert 'Indel anchor mismatch' in caplog.text
 
-    def test_deletion_rule_matches_by_payload_when_anchor_differs(self, caplog):
-        caplog.set_level('WARNING')
-        rule = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='AG',
-            mutation='A',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='T', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='RG',
-            alt_aa='R',
-            consequence='deletion',
-        )
-
-        result = match_rules([ann], [rule])
-
-        assert len(result[0].rule_matches) == 1
-        assert 'Indel anchor mismatch' in caplog.text
-
-    def test_frameshift_rule_matches_when_anchor_differs(self):
-        rule = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugFs',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='K',
-            mutation='KfsX',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='AA', alt='A', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='R',
-            alt_aa='RfsX',
-            consequence='frameshift',
-        )
-
-        result = match_rules([ann], [rule])
-        assert len(result[0].rule_matches) == 1
-
-    def test_frameshift_rule_does_not_match_non_frameshift(self):
-        rule = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugFs',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='K',
-            mutation='KfsX',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='G', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='K',
-            alt_aa='E',
-            consequence='missense',
-        )
-
-        result = match_rules([ann], [rule])
-        assert len(result[0].rule_matches) == 0
+    def test_del_aa_insertion_vs_lowercase_del_sentinel_isolation(self) -> None:
+        assert not _matches_rule_alleles(reference='D', mutation='DEL', ann_ref='KD', ann_alt='K', ann_consequence='deletion')
+        assert not _matches_rule_alleles(reference='D', mutation='DEL', ann_ref='D', ann_alt='del', ann_consequence='deletion')
+        assert _matches_rule_alleles(reference='D', mutation='DEL', ann_ref='D', ann_alt='DEL', ann_consequence='insertion')
+        assert _matches_rule_alleles(reference='M', mutation='del', ann_ref='M', ann_alt='del', ann_consequence='deletion')
+        assert not _matches_rule_alleles(reference='M', mutation='del', ann_ref='M', ann_alt='MEL', ann_consequence='insertion')
+        assert not _matches_rule_alleles(reference='', mutation='del', ann_ref='?', ann_alt='?', ann_consequence='deletion')
+        assert _indel_anchor_mismatch_warning(rule_reference='M', rule_mutation='del', ann_ref='K', ann_alt='KGG', ann_consequence='insertion', feature_name='g', codon_pos=0) is None
+        assert _indel_anchor_mismatch_warning(rule_reference='MKAL', rule_mutation='del', ann_ref='AMKAL', ann_alt='A', ann_consequence='deletion', feature_name='g', codon_pos=0) is None
+        assert _indel_anchor_mismatch_warning(rule_reference='AM', rule_mutation='A', ann_ref='M', ann_alt='del', ann_consequence='deletion', feature_name='g', codon_pos=0) is None
 
 
 class TestMatchCombinedStates:
-    """Rule matching checks both the single-exchange alt_aa and every combined_states alt_aa."""
+    """Combined-codon rule matching, dedup, zero-frequency gates, and effect alt/freq tracking."""
 
     @staticmethod
-    def _rule(rule_id: int, mutation: str, *, position: int = 1) -> ResistanceRule:
-        return ResistanceRule(
-            id=rule_id, feature_name='testf', feature_id=1,
-            drug_name='DrugA', drug_id=1, reference_identifier='',
-            position=position, reference='K', mutation=mutation,
-            phenotype='resistant',
+    def _ann(alt_aa: str, allele_freq: float, states: list[CodonState] | None = None, codon_pos: int = 1) -> AnnotatedVariant:
+        return make_annotation(
+            make_variant(chrom='c', pos=4, ref='A', alt='T', allele_freq=allele_freq, depth=100),
+            feature_name='testf', codon_pos=codon_pos, ref_aa='K', alt_aa=alt_aa, combined_states=states or [],
         )
 
-    @staticmethod
-    def _ann(alt_aa: str, allele_freq: float, combined_states: list[CodonState] | None = None,
-             codon_pos: int = 1) -> AnnotatedVariant:
-        return AnnotatedVariant(
-            variant=VariantCall(chrom='c', pos=4, ref='A', alt='T', allele_freq=allele_freq, depth=100),
-            feature_name='testf', codon_pos=codon_pos,
-            ref_aa='K', alt_aa=alt_aa, consequence='missense',
-            combined_states=combined_states or [],
-        )
+    def test_single_and_combined_state_matching_records_effect_freq_and_alt(self) -> None:
+        # Non-combined single hit uses allele_freq and single alt_aa.
+        r_n = make_rule(id=1, feature_name='testf', reference_identifier='', position=1, mutation='N')
+        ann_n = self._ann('N', 0.9)
+        assert ann_n.single_exchange_aa_freq == pytest.approx(0.9)
+        res_n = match_rules([ann_n], [r_n])[0]
+        assert [r.id for r in res_n.rule_matches] == [1]
+        assert res_n.rule_effect_aa_freq[1] == pytest.approx(0.9)
+        assert res_n.rule_effect_alt[1] == 'N'
 
-    def test_rule_fires_via_single_on_non_combined_annotation(self) -> None:
-        """A single-SNP K20N annotation still matches a K20N rule as today."""
-        rule = self._rule(1, 'N')
-        ann = self._ann('N', 0.9)
-        result = match_rules([ann], [rule])
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_matches[0].id == 1
-        # Single hit -> effect lower is the row's own AF.
-        assert result[0].rule_effect_aa_freq[1] == pytest.approx(0.9)
-
-    def test_rule_fires_via_combined_state_not_single(self) -> None:
-        """A->T row (single=M, combined_states=[I@0.5, M@0.5]): K20I fires via combined only."""
-        rule_i = self._rule(10, 'I')
+        # Combined state hit (single=M, combined=[I@0.5, M@0.5]): both I and M use combined lower 0.5.
         states = [
-            CodonState(alt_codon='ATT', alt_aa='I', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0, 1)),
-            CodonState(alt_codon='ATG', alt_aa='M', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0,)),
+            CodonState(alt_codon='ATT', alt_aa='I', lower=0.5, upper=0.5, forced_fraction=1.0, accepted=True, member_indices=(0, 1)),
+            CodonState(alt_codon='ATG', alt_aa='M', lower=0.5, upper=0.5, forced_fraction=1.0, accepted=True, member_indices=(0,)),
         ]
-        ann = self._ann('M', 1.0, combined_states=states)
-        result = match_rules([ann], [rule_i])
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_matches[0].mutation == 'I'
-        # Combined-state hit -> effect lower is the state's lower (0.5), not row AF (1.0).
-        assert result[0].rule_effect_aa_freq[10] == pytest.approx(0.5)
+        r_i = make_rule(id=10, feature_name='testf', reference_identifier='', position=1, mutation='I')
+        r_m = make_rule(id=20, feature_name='testf', reference_identifier='', position=1, mutation='M')
+        r_x = make_rule(id=30, feature_name='testf', reference_identifier='', position=1, mutation='X')
+        res_c = match_rules([self._ann('M', 1.0, states=states)], [r_i, r_m, r_x])[0]
+        assert {r.id for r in res_c.rule_matches} == {10, 20}
+        assert res_c.rule_effect_aa_freq == {10: pytest.approx(0.5), 20: pytest.approx(0.5)}
+        assert res_c.rule_effect_alt == {10: 'I', 20: 'M'}
 
-    def test_rule_effect_alt_records_combined_state_aa(self) -> None:
-        """When a rule fires via a combined state whose alt_aa differs from the
-        single-exchange, ``rule_effect_alt`` records the combined-state alt_aa
-        so the report can display the amino acid that actually matched.
-        """
-        rule_i = self._rule(10, 'I')
-        states = [
-            CodonState(alt_codon='ATT', alt_aa='I', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0, 1)),
-        ]
-        ann = self._ann('M', 1.0, combined_states=states)
-        result = match_rules([ann], [rule_i])
-        assert result[0].rule_effect_alt[10] == 'I'
+        # Promoted single (combined_states=[]) uses row AF; synonymous single still fires non-syn combined state.
+        res_promo = match_rules([self._ann('I', 0.5)], [r_i])[0]
+        assert res_promo.rule_effect_aa_freq[10] == pytest.approx(0.5)
+        ann_syn = self._ann('K', 1.0, states=states[:1])
+        ann_syn.consequence = 'synonymous'
+        res_syn = match_rules([ann_syn], [r_i])[0]
+        assert res_syn.rule_effect_aa_freq[10] == pytest.approx(0.5)
 
-    def test_rule_effect_alt_records_single_aa_for_single_hit(self) -> None:
-        """When a rule fires via the single-exchange, ``rule_effect_alt`` records
-        the single-exchange alt_aa (== ann.alt_aa)."""
-        rule_n = self._rule(70, 'N')
-        ann = self._ann('N', 0.9)
-        result = match_rules([ann], [rule_n])
-        assert result[0].rule_effect_alt[70] == 'N'
+    def test_combined_codon_dedup_is_frame_independent_and_keeps_max_freq(self) -> None:
+        # Same physical codon across raw positions 4193/4195 (different //3 buckets) fires once.
+        r_s = make_rule(id=30, feature_name='testf', reference_identifier='', position=139, mutation='S')
+        m1 = self._ann('S', 1.0, codon_pos=139)
+        m2 = self._ann('S', 1.0, codon_pos=139)
+        m1.is_combined_codon_event = m2.is_combined_codon_event = True
+        m1.combined_member_count = m2.combined_member_count = 2
+        m1.variant.pos, m2.variant.pos = 4193, 4195
+        res = match_rules([m1, m2], [r_s])
+        assert [r.id for a in res for r in a.rule_matches] == [30]
+        assert res[0].rule_effect_alt[30] == 'S' and res[0].rule_effect_aa_freq[30] == pytest.approx(1.0)
 
-    def test_rule_fires_via_single_and_combined_uses_combined_lower(self) -> None:
-        """K20M fires on A->T row via both single(M) and combined(M@0.5); the combined
-        lower (0.5) is recorded since the combinatorial effect is what the report shows."""
-        rule_m = self._rule(20, 'M')
-        states = [
-            CodonState(alt_codon='ATT', alt_aa='I', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0, 1)),
-            CodonState(alt_codon='ATG', alt_aa='M', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0,)),
-        ]
-        ann = self._ann('M', 1.0, combined_states=states)
-        result = match_rules([ann], [rule_m])
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_effect_aa_freq[20] == pytest.approx(0.5)
+        # Dedup keeps higher-AF member and rejects indel mismatch.
+        r_e = make_rule(id=1, feature_name='g', reference_identifier='ref', position=1, mutation='E')
+        a_low = make_annotation(make_variant(chrom='g', pos=3, allele_freq=0.2, depth=0), feature_name='g', codon_pos=1, is_combined_codon_event=True)
+        a_high = make_annotation(make_variant(chrom='g', pos=4, allele_freq=0.8, depth=0), feature_name='g', codon_pos=1, is_combined_codon_event=True)
+        match_rules([a_low, a_high], [r_e])
+        assert len(a_low.rule_matches) == 0 and len(a_high.rule_matches) == 1
 
-    def test_same_combined_codon_effect_matches_direct_rule_once(self) -> None:
-        """A shared AA effect emitted by two codon members fires one direct rule once.
+        del_ann = make_annotation(make_variant(chrom='g', pos=3, ref='AAA', alt='A', allele_freq=1.0, depth=0), feature_name='g', codon_pos=1, ref_aa='KE', alt_aa='E', consequence='deletion')
+        match_rules([del_ann], [r_e])
+        assert del_ann.rule_matches == []
 
-        A two-SNP codon can require both nucleotide substitutions to produce one
-        amino-acid effect. Each member annotation carries the promoted combined
-        effect, but a rule for that effect must not be reported or scored twice.
-        """
-        rule_y = self._rule(25, 'Y')
-        first_member = self._ann('Y', 1.0)
-        first_member.is_combined_codon_event = True
-        first_member.combined_member_count = 2
-        first_member.variant.pos = 100
-        second_member = self._ann('Y', 1.0)
-        second_member.is_combined_codon_event = True
-        second_member.combined_member_count = 2
-        second_member.variant.pos = 101
+    @pytest.mark.parametrize(
+        ('mutation', 'alt_aa', 'af', 'single_lower', 'states', 'expected_freq'),
+        [
+            pytest.param('E', 'E', 0.9, 0.0, [], None, id='combined_single_zero_lower_blocked'),
+            pytest.param('M', 'M', 0.99, 0.09, [], 0.09, id='combined_single_nonzero_lower'),
+            pytest.param('I', 'M', 0.9, 0.0, [CodonState('ATT', 'I', 0.0, 0.5, 0.0, False, (0, 1))], None, id='rejected_zero_state'),
+            pytest.param('I', 'M', 0.9, 0.0, [CodonState('ATT', 'I', 0.0, 0.5, 1.0, True, (0, 1))], None, id='accepted_zero_lower_state'),
+            pytest.param('N', 'N', 0.0, None, [], None, id='non_combined_zero_af'),
+        ],
+    )
+    def test_zero_frequency_gates(
+        self, mutation: str, alt_aa: str, af: float, single_lower: float | None,
+        states: list[CodonState], expected_freq: float | None,
+    ) -> None:
+        rule = make_rule(id=80, feature_name='testf', reference_identifier='', position=1, mutation=mutation)
+        ann = self._ann(alt_aa, af, states=states)
+        if single_lower is not None:
+            ann.is_combined_codon_event = True
+            ann.single_exchange_aa_freq = single_lower
+        res = match_rules([ann], [rule])[0]
+        if expected_freq is None:
+            assert res.rule_matches == [] and 80 not in res.rule_effect_aa_freq
+        else:
+            assert len(res.rule_matches) == 1 and res.rule_effect_aa_freq[80] == pytest.approx(expected_freq)
 
-        result = match_rules([first_member, second_member], [rule_y])
 
-        matched_rule_ids = [
-            rule.id
-            for ann in result
-            for rule in ann.rule_matches
-        ]
-        assert matched_rule_ids == [25]
-        assert result[0].rule_effect_alt[25] == 'Y'
-        assert result[0].rule_effect_aa_freq[25] == pytest.approx(1.0)
+class TestFrechetAndBound:
+    """Analytical worked examples, invariants, monotonicity, and cross-validation for frechet_and_bound."""
 
-    def test_same_combined_codon_effect_dedup_is_frame_independent(self) -> None:
-        """The dedup key must use ``codon_pos``, not ``variant.pos // 3``.
+    MIN_FRACTION = 2 / 3
 
-        Real genomic positions are not codon-frame-aligned: two SNPs of the
-        same codon (e.g. 4193 and 4195) can floor-divide into different
-        buckets (1397 vs 1398) while sharing the same ``codon_pos``. Using the
-        raw position let the same rule fire twice for one physical codon
-        (reported bug: cabotegravir G140S counted twice).
-        """
-        rule_s = self._rule(30, 'S', position=139)
-        first_member = self._ann('S', 1.0, codon_pos=139)
-        first_member.is_combined_codon_event = True
-        first_member.combined_member_count = 2
-        first_member.variant.pos = 4193
-        second_member = self._ann('S', 1.0, codon_pos=139)
-        second_member.is_combined_codon_event = True
-        second_member.combined_member_count = 2
-        second_member.variant.pos = 4195
+    @pytest.mark.parametrize(
+        ('q_values', 'exp_lower', 'exp_upper', 'exp_ff', 'exp_accepted'),
+        [
+            pytest.param([0.5], 0.5, 0.5, 1.0, True, id='k1_passes'),
+            pytest.param([0.0], 0.0, 0.0, 0.0, False, id='k1_zero_rejected'),
+            pytest.param([0.9, 0.9], 0.8, 0.9, 0.8 / 0.9, True, id='k2_tight_pair'),
+            pytest.param([0.8, 0.74], 0.54, 0.74, 0.54 / 0.74, True, id='k2_below_old_075_gate'),
+            pytest.param([1.0, 2 / 3], 2 / 3, 2 / 3, 1.0, True, id='k2_exact_boundary'),
+            pytest.param([1.0, 1.0, 0.7], 0.7, 0.7, 1.0, True, id='k3_fixed_forces_overlap'),
+            pytest.param([1.0, 1.0, 1.0, 1.0, 0.2], 0.2, 0.2, 1.0, True, id='k5_tight'),
+            pytest.param([0.75, 0.2], 0.0, 0.2, 0.0, False, id='k2_no_overlap'),
+            pytest.param([0.6, 0.6], 0.2, 0.6, 1 / 3, False, id='k2_loose_overlap'),
+            pytest.param([0.9, 0.01], 0.0, 0.01, 0.0, False, id='k2_near_absent'),
+            pytest.param([0.5, 0.5, 0.5], 0.0, 0.5, 0.0, False, id='k3_half_rejected'),
+            pytest.param([0.75, 1.0, 0.76, 0.8, 0.9], 0.21, 0.75, 0.21 / 0.75, False, id='k5_weak_joint'),
+        ],
+    )
+    def test_worked_examples(
+        self, q_values: list[float], exp_lower: float, exp_upper: float, exp_ff: float, exp_accepted: bool,
+    ) -> None:
+        lower, upper, ff, accepted = frechet_and_bound(q_values, self.MIN_FRACTION)
+        assert lower == pytest.approx(exp_lower)
+        assert upper == pytest.approx(exp_upper)
+        assert ff == pytest.approx(exp_ff)
+        assert accepted is exp_accepted
 
-        result = match_rules([first_member, second_member], [rule_s])
+    def test_bounds_ordering_monotonicity_and_custom_threshold(self) -> None:
+        grid = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+        for k in (1, 2, 3, 5):
+            for combo in itertools.product(grid, repeat=k):
+                lower, upper, ff, _ = frechet_and_bound(list(combo), self.MIN_FRACTION)
+                assert 0.0 <= lower <= upper <= 1.0 + 1e-12
+                assert 0.0 <= ff <= 1.0 + 1e-12
 
-        matched_rule_ids = [
-            rule.id
-            for ann in result
-            for rule in ann.rule_matches
-        ]
-        assert matched_rule_ids == [30]
+        for k in (2, 3):
+            for combo in itertools.product(grid, repeat=k):
+                base = list(combo)
+                if not frechet_and_bound(base, self.MIN_FRACTION)[3]:
+                    continue
+                for i in range(k):
+                    for higher in grid:
+                        if higher > base[i]:
+                            raised = list(base)
+                            raised[i] = higher
+                            assert frechet_and_bound(raised, self.MIN_FRACTION)[3], (base, i, higher)
 
-    def test_rule_fires_on_promoted_single_uses_row_af(self) -> None:
-        """G->T row (single=I promoted from forced combined, combined_states=[]):
-        K20I fires on single=I; effect lower is the row's own AF (0.5)."""
-        rule_i = self._rule(10, 'I')
-        ann = self._ann('I', 0.5, combined_states=[])
-        result = match_rules([ann], [rule_i])
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_effect_aa_freq[10] == pytest.approx(0.5)
+        assert frechet_and_bound([0.6, 0.6], 0.3)[3] is True
+        assert frechet_and_bound([0.6, 0.6], 0.9)[3] is False
 
-    def test_x_rule_does_not_fire(self) -> None:
-        """A K20X rule does not fire (no X state is ever emitted)."""
-        rule_x = self._rule(30, 'X')
-        states = [
-            CodonState(alt_codon='ATT', alt_aa='I', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0, 1)),
-        ]
-        ann = self._ann('M', 1.0, combined_states=states)
-        result = match_rules([ann], [rule_x])
-        assert len(result[0].rule_matches) == 0
-
-    def test_synonymous_single_not_matched_even_with_combined(self) -> None:
-        """A synonymous single-exchange is not matched, but a non-synonymous combined
-        state on the same annotation still fires."""
-        rule = self._rule(40, 'I')
-        states = [
-            CodonState(alt_codon='ATT', alt_aa='I', lower=0.5, upper=0.5,
-                       forced_fraction=1.0, accepted=True, member_indices=(0, 1)),
-        ]
-        ann = self._ann('K', 1.0, combined_states=states, )
-        ann.consequence = 'synonymous'
-        result = match_rules([ann], [rule])
-        # Synonymous single is skipped, but combined state I should still fire.
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_effect_aa_freq[40] == pytest.approx(0.5)
-
-    def test_single_exchange_with_zero_lower_does_not_match_rule(self) -> None:
-        """A combined member whose single-exchange state is Fréchet-impossible
-        (single_exchange_aa_freq == 0) must NOT match a rule keyed on that single
-        AA, even though its marginal allele_freq is high. The single exchange is
-        guaranteed absent from the population; only its combined states can fire.
-
-        Regression for the bug where match_rules used the marginal allele_freq
-        for the single-exchange candidate, classifying a guaranteed-absent single
-        as a high-AF resistance hit.
-        """
-        rule_single = self._rule(50, 'E')  # keys on the single-exchange AA
-        ann = self._ann('E', 0.9, combined_states=[])  # marginal 0.9
-        ann.is_combined_codon_event = True
-        ann.single_exchange_aa_freq = 0.0  # single guaranteed absent
-        result = match_rules([ann], [rule_single])
-        # The single-exchange rule must NOT fire: its population frequency is 0.
-        assert len(result[0].rule_matches) == 0
-
-    def test_single_exchange_with_nonzero_lower_matches_at_single_lower(self) -> None:
-        """A combined member whose single-exchange is Fréchet-possible
-        (single_exchange_aa_freq > 0) matches a single-AA rule, but the recorded
-        effect lower is single_exchange_aa_freq, not the marginal allele_freq."""
-        rule_single = self._rule(60, 'M')
-        ann = self._ann('M', 0.99, combined_states=[])  # marginal 0.99
-        ann.is_combined_codon_event = True
-        ann.single_exchange_aa_freq = 0.09  # Fréchet lower of the single state
-        result = match_rules([ann], [rule_single])
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_effect_aa_freq[60] == pytest.approx(0.09)
-
-    def test_non_combined_single_uses_allele_freq(self) -> None:
-        """A non-combined annotation (single_exchange_aa_freq == allele_freq) still
-        matches at its allele_freq — no regression for the common case."""
-        rule = self._rule(70, 'N')
-        ann = self._ann('N', 0.9)
-        # single_exchange_aa_freq defaults to allele_freq for non-combined
-        assert ann.single_exchange_aa_freq == pytest.approx(0.9)
-        result = match_rules([ann], [rule])
-        assert len(result[0].rule_matches) == 1
-        assert result[0].rule_effect_aa_freq[70] == pytest.approx(0.9)
-
-    def test_combined_state_with_zero_lower_not_accepted_does_not_match(self) -> None:
-        """A combined state whose amino-acid frequency is 0 (Fréchet lower = 0,
-        accepted = False) must NOT match a rule, even if hand-constructed on the
-        annotation. In production such states never reach ``combined_states``
-        (they are filtered out by ``accepted`` in _annotate_combined_snp_codon),
-        but match_rules must still defend against them.
-
-        Pins the invariant that every effect_candidate carries a strictly-positive
-        amino-acid frequency.
-        """
-        rule = self._rule(80, 'I')
-        # A CodonState with lower=0 and accepted=False — the Fréchet-impossible case.
-        rejected_state = CodonState(
-            alt_codon='ATT', alt_aa='I', lower=0.0, upper=0.5,
-            forced_fraction=0.0, accepted=False, member_indices=(0, 1),
-        )
-        ann = self._ann('M', 0.9, combined_states=[rejected_state])
-        ann.is_combined_codon_event = True
-        ann.single_exchange_aa_freq = 0.0  # single also guaranteed absent
-        result = match_rules([ann], [rule])
-        # Neither the single (lower=0) nor the rejected combined state fires.
-        assert len(result[0].rule_matches) == 0
-
-    def test_combined_state_with_zero_lower_accepted_does_not_match(self) -> None:
-        """A combined state that is accepted=True but has lower=0.0 (e.g. a BAM
-        count that rounds to zero, or a hand-constructed state) must NOT match a
-        rule. Issue 1: zero-frequency accepted states produced
-        ``rule_effect_aa_freq={position: 0.0}``. The combined-state gate must
-        mirror the single-exchange gate (``lower > 0.0``)."""
-        rule = self._rule(80, 'I')
-        zero_state = CodonState(
-            alt_codon='ATT', alt_aa='I', lower=0.0, upper=0.5,
-            forced_fraction=1.0, accepted=True, member_indices=(0, 1),
-        )
-        ann = self._ann('M', 0.9, combined_states=[zero_state])
-        ann.is_combined_codon_event = True
-        ann.single_exchange_aa_freq = 0.0  # single also absent
-        result = match_rules([ann], [rule])
-        assert len(result[0].rule_matches) == 0
-        assert 80 not in result[0].rule_effect_aa_freq
-
-    def test_non_combined_zero_allele_freq_does_not_match(self) -> None:
-        """A non-combined annotation with allele_freq = 0 (hence
-        single_exchange_aa_freq = 0 via __post_init__ default) must not match a
-        rule. The amino acid is absent from the population."""
-        rule = self._rule(90, 'N')
-        ann = self._ann('N', 0.0)
-        # single_exchange_aa_freq defaults to allele_freq (0.0) for non-combined.
-        assert ann.single_exchange_aa_freq == pytest.approx(0.0)
-        result = match_rules([ann], [rule])
-        assert len(result[0].rule_matches) == 0
+    def test_cross_validation_with_codon_frechet_states(self) -> None:
+        for q in itertools.product([0.2, 0.4, 0.6, 0.8, 1.0], repeat=2):
+            states = _compute_codon_frechet_states(
+                [{'codon_pos': 0, 'alts': [('T', q[0])]}, {'codon_pos': 1, 'alts': [('T', q[1])]}],
+                'AAA',
+                self.MIN_FRACTION,
+            )
+            all_alt = next((s for s in states if len(s.member_indices) == 2), None)
+            if all_alt is None:
+                continue
+            lower, upper, ff, accepted = frechet_and_bound(list(q), self.MIN_FRACTION)
+            assert all_alt.accepted == accepted
+            assert all_alt.lower == pytest.approx(lower)
+            assert all_alt.upper == pytest.approx(upper)
+            assert all_alt.forced_fraction == pytest.approx(ff)
 
 
 class TestMatchFormulaRules:
-    def _make_ann(self, feature: str, codon_pos: int, ref_aa: str, alt_aa: str) -> AnnotatedVariant:
-        return AnnotatedVariant(
-            variant=VariantCall(
-                chrom='ref',
-                pos=codon_pos * 3,
-                ref='A',
-                alt='T',
-                allele_freq=0.9,
-                depth=100,
-            ),
-            feature_name=feature,
-            codon_pos=codon_pos,
-            ref_aa=ref_aa,
-            alt_aa=alt_aa,
-            consequence='missense',
-        )
+    """Boolean formula evaluation (AND/OR/XOR/NOT), Fréchet gating, eps, and pure-OR deduplication."""
 
-    def _atomic_rule(self, external_id: str, mutation: str, *, position: int = 1) -> ResistanceRule:
-        # Pure formula-member fixture (not an independently-reported atomic
-        # rule) so the single-member-duplicate guardrail in match_formula_rules
-        # doesn't suppress these OR/AND/NOT logic tests.
-        return ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='',
-            position=position,
-            reference='K',
-            mutation=mutation,
-            phenotype='resistant',
-            external_id=external_id,
-            is_internal_formula_component=True,
-        )
+    MIN_FRACTION = 2 / 3
 
-    def _formula(self, expression: str, members: list[ResistanceRule]) -> ResistanceRuleSet:
-        return ResistanceRuleSet(
-            id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            phenotype='resistant',
-            clinical_phenotype='unknown',
-            ic50='',
-            fold_ic50='',
-            score='',
-            source='',
-            group_name='Formula 1',
-            comment='',
-            logic_expression=expression,
-            members=[
-                ResistanceRuleSetMember(
-                    id=idx,
-                    rule_set_id=1,
-                    feature_name=rule.feature_name,
-                    feature_id=rule.feature_id,
-                    reference_identifier=rule.reference_identifier,
-                    position=rule.position,
-                    reference=rule.reference,
-                    mutation=rule.mutation,
-                    external_id=rule.external_id,
-                )
-                for idx, rule in enumerate(members, start=1)
-                if rule.external_id
-            ],
-        )
-
-    def test_formula_and_matches_when_all_members_pass_af_gate(self) -> None:
-        """AND fires when the joint Fréchet bound is accepted at min_fraction
-        (members at 0.9: lower 0.8, ff 0.889 >= 2/3)."""
-        mut_a = self._atomic_rule('mut_a', 'E', position=1)
-        mut_b = self._atomic_rule('mut_b', 'V', position=5)
-        formula = self._formula('(mut_a AND mut_b)', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_b = self._make_ann('gag', 5, 'A', 'V')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.9
-
-        hits = match_formula_rules([ann_a, ann_b], [formula], min_fraction=2 / 3)
-
-        assert len(hits) == 1
-        assert hits[0].rule_set.group_name == 'Formula 1'
-        assert {v.alt_aa for v in hits[0].matched_variants} == {'E', 'V'}
-        assert hits[0].frechet_lower == pytest.approx(0.8)
-
-    def test_formula_member_with_zero_amino_acid_freq_does_not_contribute(self) -> None:
-        """A formula member whose amino-acid frequency is 0 (single_exchange_aa_freq
-        = 0, e.g. a Fréchet-impossible combined single) must not contribute to a
-        formula hit, even though its nucleotide frequency (allele_freq) is high.
-
-        The gate is indirect: match_rules must not place a rule match on the
-        annotation (single_exchange_aa_freq = 0 -> single candidate skipped), so
-        the member never enters best_ann_by_member and member_truth stays False.
-        This test pins the end-to-end invariant: a high-nucleotide-frequency /
-        zero-amino-acid-frequency member cannot satisfy an AND formula.
-        """
-        mut_a = self._atomic_rule('mut_a', 'E', position=1)
-        mut_b = self._atomic_rule('mut_b', 'V', position=5)
-        formula = self._formula('(mut_a AND mut_b)', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.is_combined_codon_event = True
-        ann_a.single_exchange_aa_freq = 0.0  # amino-acid freq 0; nucleotide freq 0.9
-        # Run match_rules first — the single-exchange gate must skip ann_a.
-        match_rules([ann_a], [mut_a])
-        assert ann_a.rule_matches == [], (
-            'a zero-amino-acid-frequency member must not receive a rule match'
-        )
-
-        ann_b = self._make_ann('gag', 5, 'A', 'V')
-        ann_b.rule_matches = [mut_b]
-
-        hits = match_formula_rules([ann_a, ann_b], [formula], min_fraction=2 / 3)
-        # ann_a contributes nothing, so the AND formula cannot be satisfied.
-        assert hits == []
-
-    def test_formula_not_uses_af_gated_presence(self) -> None:
-        """NOT inverts presence only: mut_b present (effect lower 0.6 > eps)
-        makes the NOT branch False, so the AND fails."""
-        mut_a = self._atomic_rule('mut_a', 'E', position=1)
-        mut_b = self._atomic_rule('mut_b', 'V', position=5)
-        formula = self._formula('(mut_a AND (NOT mut_b))', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-        ann_b = self._make_ann('gag', 5, 'A', 'V')
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.6
-
-        hits = match_formula_rules([ann_a, ann_b], [formula], min_fraction=2 / 3)
-
-        assert hits == []
-
-    def test_formula_not_on_absent_member_fires(self) -> None:
-        """NOT on an absent member is True: the AND fires with the positive
-        member's lower as frechet_lower."""
-        mut_a = self._atomic_rule('mut_a', 'E', position=1)
-        mut_b = self._atomic_rule('mut_b', 'V', position=5)
-        formula = self._formula('(mut_a AND (NOT mut_b))', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=2 / 3)
-
-        assert len(hits) == 1
-        assert {v.alt_aa for v in hits[0].matched_variants} == {'E'}
-        assert hits[0].frechet_lower == pytest.approx(0.9)
-
-    def test_formula_or_prefers_highest_af_branch(self) -> None:
-        """OR picks the member with the highest effect lower."""
-        mut_a = self._atomic_rule('mut_a', 'E', position=1)
-        mut_b = self._atomic_rule('mut_b', 'V', position=5)
-        formula = self._formula('(mut_a OR mut_b)', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.80
-        ann_b = self._make_ann('gag', 5, 'A', 'V')
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.95
-
-        hits = match_formula_rules([ann_a, ann_b], [formula], min_fraction=2 / 3)
-
-        assert len(hits) == 1
-        assert len(hits[0].matched_variants) == 1
-        assert hits[0].matched_variants[0].alt_aa == 'V'
-        assert hits[0].frechet_lower == pytest.approx(0.95)
-
-    def _real_atomic_rule(self, external_id: str, mutation: str, *, drug_id: int = 1) -> ResistanceRule:
-        """An independently-curated atomic rule (real drug, not a formula placeholder)."""
-        return ResistanceRule(
-            id=1, feature_name='gag', feature_id=1,
-            drug_name='DrugA' if drug_id == 1 else 'DrugB', drug_id=drug_id,
-            reference_identifier='', position=1,
-            reference='K', mutation=mutation, phenotype='resistant',
-            external_id=external_id,
-        )
-
-    def test_pure_or_single_member_suppressed_when_real_atomic_rule_matches_same_drug(self) -> None:
-        """Degenerate single-arm OR duplicates a real atomic rule for the same
-        drug (the exact bug reported by the user) — the formula hit must be
-        suppressed; only the atomic hit (in ann.rule_matches) stands."""
-        mut_a = self._real_atomic_rule('mut_a', 'E')
-        mut_b = self._real_atomic_rule('mut_b', 'V')
-        formula = self._formula('(mut_a OR mut_b OR mut_c)', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=2 / 3)
-
-        assert hits == []
-
-    def test_pure_or_single_member_fires_when_atomic_rule_is_different_drug(self) -> None:
-        """A real atomic rule for a DIFFERENT drug than the formula is not a
-        duplicate — the formula must still fire."""
-        mut_a = self._real_atomic_rule('mut_a', 'E', drug_id=2)
-        mut_b = self._real_atomic_rule('mut_b', 'V', drug_id=2)
-        formula = self._formula('(mut_a OR mut_b)', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=2 / 3)
-
-        assert len(hits) == 1
-
-    def test_and_single_contributor_not_suppressed_by_or_guardrail(self) -> None:
-        """The guardrail is scoped to pure-OR formulas: an AND/NOT clause that
-        degenerates to one contributor (e.g. ``A AND (NOT B)``) is a distinct
-        claim from A's atomic rule (it also requires B's absence) and must
-        still fire even when A is a real, same-drug atomic rule."""
-        mut_a = self._real_atomic_rule('mut_a', 'E')
-        mut_b = self._real_atomic_rule('mut_b', 'V')
-        formula = self._formula('(mut_a AND (NOT mut_b))', [mut_a, mut_b])
-
-        ann_a = self._make_ann('gag', 1, 'K', 'E')
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=2 / 3)
-
-        assert len(hits) == 1
-
-    def test_pure_or_single_member_fires_when_member_has_no_single_rule(self) -> None:
-        """A combinatorial member is not required to have its own single rule
-        for the drug at all (e.g. MUT_A3 in ``MUT_A1 OR MUT_A2 OR MUT_A3``
-        with no atomic entry for MUT_A3). The guardrail must only look at the
-        member that actually fired (``mut_c`` here); the declared-but-unfired
-        ``mut_a``/``mut_b`` members must not affect the outcome."""
-        mut_a = self._real_atomic_rule('mut_a', 'E')
-        mut_b = self._real_atomic_rule('mut_b', 'V')
-        mut_c = ResistanceRule(
-            id=3, feature_name='gag', feature_id=1,
-            drug_name='__formula_component__', drug_id=1,
-            reference_identifier='', position=9,
-            reference='K', mutation='Q', phenotype='resistant',
-            external_id='mut_c', is_internal_formula_component=True,
-        )
-        formula = self._formula('(mut_a OR mut_b OR mut_c)', [mut_a, mut_b, mut_c])
-
-        ann_c = self._make_ann('gag', 9, 'K', 'Q')
-        ann_c.rule_matches = [mut_c]
-        ann_c.rule_effect_aa_freq[mut_c.id] = 0.9
-
-        hits = match_formula_rules([ann_c], [formula], min_fraction=2 / 3)
-
-        assert len(hits) == 1
-
-
-class TestInsAnyRuleMatching:
-    def _make_ins_rule(self, mutation: str = 'INS_any') -> ResistanceRule:
-        return ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='F',
-            mutation=mutation,
-            phenotype='resistant',
-        )
-
-    def _make_ann(self, consequence: str, alt_aa: str = 'FGG') -> AnnotatedVariant:
-        return AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='T', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='F',
-            alt_aa=alt_aa,
-            consequence=consequence,
-        )
-
-    def test_ins_any_matches_any_insertion(self):
-        ann = self._make_ann('insertion')
-        result = match_rules([ann], [self._make_ins_rule()])
-        assert result[0].is_resistance_hit
-
-    def test_ins_any_does_not_match_frameshift(self):
-        ann = self._make_ann('frameshift', alt_aa='FfsX')
-        result = match_rules([ann], [self._make_ins_rule()])
-        assert not result[0].is_resistance_hit
-
-    def test_ins_any_does_not_match_deletion(self):
-        ann = self._make_ann('deletion', alt_aa='F')
-        result = match_rules([ann], [self._make_ins_rule()])
-        assert not result[0].is_resistance_hit
-
-    def test_specific_insertion_takes_precedence_over_ins_any(self):
-        specific_rule = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='F',
-            mutation='FGG',
-            phenotype='resistant',
-        )
-        wildcard_rule = ResistanceRule(
-            id=2,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='',
-            position=4,
-            reference='F',
-            mutation='INS_any',
-            phenotype='resistant',
-        )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='ref', pos=12, ref='A', alt='T', allele_freq=0.9, depth=100),
-            feature_name='gag',
-            codon_pos=4,
-            ref_aa='F',
-            alt_aa='FGG',
-            consequence='insertion',
-        )
-        result = match_rules([ann], [specific_rule, wildcard_rule])
-        matched_mutations = [r.mutation for r in result[0].rule_matches]
-        assert 'FGG' in matched_mutations
-        assert 'INS_any' not in matched_mutations
-
-
-class TestInsAnyRuleEndToEnd:
-    """End-to-end tests for INS_any rule import, matching, and reporting."""
-
-    def _setup_project(self, tmp_path: Path) -> tuple[Path, Path]:
-        """Return (project_db, output_dir) for a project with an INS_any rule at codon 2."""
-        genbank_path = tmp_path / 'tiny.gb'
-        write_genbank(
-            genbank_path,
-            [
-                {
-                    'id': 'tiny_ref',
-                    'accession': 'tiny_ref',
-                    'sequence': TINY_REF_SEQ,
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}
-                    ],
-                }
-            ],
-        )
-        rules_tsv = tmp_path / 'rules.tsv'
-        # Position 2 (1-based) = codon 1 (0-based) = K in TINY_REF_SEQ
-        rules_tsv.write_text(textwrap.dedent("""\
-            feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype
-            gag\ttiny_ref\t2\tK\tins_any\tDrugA\tresistant
-        """))
-        project_db = tmp_path / 'project.db'
-        init_project(
-            db_path=project_db,
-            name='test_ins_any',
-            genbank_paths=[genbank_path],
-            rules_tsv=rules_tsv,
-            additional_info=False,
-        )
-        return project_db, tmp_path / 'output'
-
-    def test_ins_any_rule_imports_and_is_stored(self, tmp_path: Path) -> None:
-        """INS_any rule should be stored in the DB with canonical mutation token."""
-        project_db, _ = self._setup_project(tmp_path)
-        conn = open_project_db(project_db)
-        row = conn.execute(
-            "SELECT mutation FROM resistance_rule WHERE position = 1"
-        ).fetchone()
-        conn.close()
-        assert row is not None
-        assert row['mutation'] == 'INS_any'
-
-    def test_ins_any_fires_for_in_frame_insertion_via_vcf(self, tmp_path: Path) -> None:
-        """Profiling a VCF with an in-frame insertion at the INS_any position should fire the rule."""
-        project_db, output_dir = self._setup_project(tmp_path)
-
-        # TINY_REF_SEQ codon 1 (0-based) starts at nucleotide pos 3.
-        # Insert 3 nt (AAA) after pos 3 (0-based) = pos 4 (1-based VCF).
-        # VCF: REF=A (pos 4), ALT=AAAA (in-frame +3 nt insertion)
-        ref_fasta = tmp_path / 'ref.fasta'
-        ref_fasta.write_text(f'>tiny_ref\n{TINY_REF_SEQ}\n')
-
-        vcf_path = tmp_path / 'ins.vcf'
-        vcf_path.write_text(textwrap.dedent("""\
-            ##fileformat=VCFv4.2
-            ##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency">
-            ##INFO=<ID=DP,Number=1,Type=Integer,Description="Read Depth">
-            #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO
-            tiny_ref\t4\t.\tA\tAAAA\t100\tPASS\tAF=0.95;DP=500
-        """))
-
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(ref_fasta),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code == 0, result.output
-        assert '1 total database hits' in result.output
-
-    def test_ins_any_report_shows_rule_label_and_actual_allele(self, tmp_path: Path) -> None:
-        """HTML report should show INS_any as rule label and actual inserted AA as allele."""
-        project_db, output_dir = self._setup_project(tmp_path)
-
-        ref_fasta = tmp_path / 'ref.fasta'
-        ref_fasta.write_text(f'>tiny_ref\n{TINY_REF_SEQ}\n')
-
-        vcf_path = tmp_path / 'ins_report.vcf'
-        vcf_path.write_text(textwrap.dedent("""\
-            ##fileformat=VCFv4.2
-            ##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency">
-            ##INFO=<ID=DP,Number=1,Type=Integer,Description="Read Depth">
-            #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO
-            tiny_ref\t4\t.\tA\tAAAA\t100\tPASS\tAF=0.95;DP=500
-        """))
-
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(ref_fasta),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code == 0, result.output
-        html = (output_dir / 'ins_report.report.html').read_text()
-        # Rule label in database hits tab should show INS_any
-        assert 'INS_any' in html
-
-
-class TestInitAddValidate:
-    def test_add_validate_checks_rules_without_writing(self, tmp_path: Path) -> None:
-        genbank_path = tmp_path / 'tiny.gb'
-        write_genbank(
-            genbank_path,
-            [
-                {
-                    'id': 'tiny_ref',
-                    'accession': 'tiny_ref',
-                    'sequence': TINY_REF_SEQ,
-                    'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
-                }
-            ],
-        )
-
-        base_rules = tmp_path / 'base.tsv'
-        base_rules.write_text(textwrap.dedent("""\
-            feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype
-            gag\ttiny_ref\t2\tK\tE\tDrugA\tresistant
-        """))
-
-        project_db = tmp_path / 'project.db'
-        init_project(
-            db_path=project_db,
-            name='test',
-            genbank_paths=[genbank_path],
-            rules_tsv=base_rules,
-            additional_info=False,
-        )
-
-        add_rules = tmp_path / 'add.tsv'
-        add_rules.write_text(textwrap.dedent("""\
-            feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype
-            gag\ttiny_ref\t6\tP\tV\tDrugA\tresistant
-        """))
-
-        result = CliRunner().invoke(
-            app,
-            [
-                'add',
-                '--project', str(project_db),
-                '--rules', str(add_rules),
-                '--validate',
-                '--no-additional-info',
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        assert 'Rules validation passed' in result.output
-
-        conn = open_project_db(project_db)
-        count = conn.execute('SELECT COUNT(*) FROM resistance_rule').fetchone()[0]
-        conn.close()
-        assert count == 1
-
-
-
-
-class TestFormulaRuleHitFrechetFields:
-    """F1: FormulaRuleHit carries frechet_lower, forced_fraction, member_count."""
-
-    def _hit(self) -> FormulaRuleHit:
-        rule_set = ResistanceRuleSet(
-            id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            phenotype='resistant',
-            clinical_phenotype='',
-            ic50='',
-            fold_ic50='',
-            score='',
-            source='',
-            group_name='Formula 1',
-            logic_expression='(mut_a AND mut_b)',
-            members=[],
-        )
-        return FormulaRuleHit(rule_set=rule_set)
-
-    def test_defaults(self) -> None:
-        hit = self._hit()
-        assert hit.frechet_lower == 0.0
-        assert hit.forced_fraction == 0.0
-        assert hit.member_count == 1
-
-    def test_to_dict_serializes_new_fields(self) -> None:
-        hit = self._hit()
-        hit.frechet_lower = 0.8
-        hit.forced_fraction = 0.889
-        hit.member_count = 2
+    def test_formula_hit_defaults_and_serialization(self) -> None:
+        hit = FormulaRuleHit(rule_set=_formula_set('(mut_a AND mut_b)', []))
+        assert (hit.frechet_lower, hit.forced_fraction, hit.member_count) == (0.0, 0.0, 1)
+        hit.frechet_lower, hit.forced_fraction, hit.member_count = 0.8, 0.889, 2
         d = hit.to_dict()
         assert d['frechet_lower'] == pytest.approx(0.8)
         assert d['forced_fraction'] == pytest.approx(0.889)
         assert d['member_count'] == 2
 
+    def test_and_or_xor_not_and_mixed_clause_semantics(self) -> None:
+        ma = _formula_rule('mut_a', 'E', rule_id=1, position=1)
+        mb = _formula_rule('mut_b', 'V', rule_id=2, position=5)
+        mc = _formula_rule('mut_c', 'I', rule_id=3, position=9)
+        md = _formula_rule('mut_d', 'Q', rule_id=4, position=13)
 
-class TestFrechetAndBound:
-    """F2: _frechet_and_bound — the Fréchet AND-clause acceptance helper.
+        # AND passes at 0.9/0.9 (lower 0.8) and 0.80/0.74 (below old 0.75 gate); fails at 0.6/0.6 unless min_fraction lowered.
+        hits = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.9), _matched_ann(5, 'A', 'V', mb, effect_lower=0.9)], [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION)
+        assert len(hits) == 1 and hits[0].frechet_lower == pytest.approx(0.8) and {v.alt_aa for v in hits[0].matched_variants} == {'E', 'V'}
 
-    All expected values are hand-computed (independent of the implementation):
-    lower = max(0, sum(q) - (k-1)); upper = min(q); ff = lower/upper (0 if
-    upper == 0); accepted = lower > eps and ff >= min_fraction - eps.
-    """
+        hits_low = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.8), _matched_ann(5, 'A', 'V', mb, effect_lower=0.74)], [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION)
+        assert len(hits_low) == 1 and hits_low[0].frechet_lower == pytest.approx(0.54) and hits_low[0].forced_fraction == pytest.approx(0.54 / 0.74) and hits_low[0].member_count == 2
 
-    MIN_FRACTION = 2 / 3
-    EPS = 1e-9
+        loose_anns = [_matched_ann(1, 'K', 'E', ma, effect_lower=0.6), _matched_ann(5, 'A', 'V', mb, effect_lower=0.6)]
+        assert match_formula_rules(loose_anns, [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION) == []
+        assert len(match_formula_rules(loose_anns, [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=0.3)) == 1
 
-    def _bound(self, q_values):
-        from respro.core.frechet import frechet_and_bound as _frechet_and_bound
-        return _frechet_and_bound(q_values, self.MIN_FRACTION)
+        # OR prefers highest lower bound (including compound vs single branch, and below old 0.75 gate).
+        or_hits = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.6), _matched_ann(5, 'A', 'V', mb, effect_lower=0.5)], [_formula_set('(mut_a OR mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION)
+        assert len(or_hits) == 1 and or_hits[0].matched_variants[0].alt_aa == 'E' and or_hits[0].frechet_lower == pytest.approx(0.6) and or_hits[0].forced_fraction == pytest.approx(1.0)
 
-    # ── worked-example table (TODO.md) ────────────────────────────────────
-
-    def test_k1_degenerate_passes(self):
-        """k=1: lower = q, ff = 1.0, accepted for any q > eps."""
-        lower, upper, ff, accepted = self._bound([0.5])
-        assert lower == pytest.approx(0.5)
-        assert upper == pytest.approx(0.5)
-        assert ff == pytest.approx(1.0)
-        assert accepted is True
-
-    def test_k2_tight_pair_passes(self):
-        """0.90/0.90: lower 0.80, ff 0.889 — accepted."""
-        lower, upper, ff, accepted = self._bound([0.9, 0.9])
-        assert lower == pytest.approx(0.8)
-        assert upper == pytest.approx(0.9)
-        assert ff == pytest.approx(0.8 / 0.9)
-        assert accepted is True
-
-    def test_k2_one_member_below_old_gate_passes(self):
-        """0.80/0.74: lower 0.54, ff 0.730 — accepted (old 0.75 gate drops it)."""
-        lower, upper, ff, accepted = self._bound([0.8, 0.74])
-        assert lower == pytest.approx(0.54)
-        assert upper == pytest.approx(0.74)
-        assert ff == pytest.approx(0.54 / 0.74)
-        assert accepted is True
-
-    def test_k2_boundary_ff_equals_min_fraction_passes(self):
-        """1.00/0.67: lower = upper = 0.67, ff exactly min_fraction — accepted."""
-        lower, upper, ff, accepted = self._bound([1.0, 2 / 3])
-        assert lower == pytest.approx(2 / 3)
-        assert upper == pytest.approx(2 / 3)
-        assert ff == pytest.approx(1.0)
-        assert accepted is True
-
-    def test_k3_fixed_member_forces_full_overlap(self):
-        """1.00/1.00/0.70: lower = upper = 0.70, ff 1.0 — accepted."""
-        lower, upper, ff, accepted = self._bound([1.0, 1.0, 0.7])
-        assert lower == pytest.approx(0.7)
-        assert upper == pytest.approx(0.7)
-        assert ff == pytest.approx(1.0)
-        assert accepted is True
-
-    def test_k5_one_weak_member_still_tight(self):
-        """1.0 x4 + 0.2: lower = upper = 0.2, ff 1.0 — accepted."""
-        lower, upper, ff, accepted = self._bound([1.0, 1.0, 1.0, 1.0, 0.2])
-        assert lower == pytest.approx(0.2)
-        assert upper == pytest.approx(0.2)
-        assert ff == pytest.approx(1.0)
-        assert accepted is True
-
-    # ── failing cases ─────────────────────────────────────────────────────
-
-    def test_k2_no_guaranteed_overlap_rejected(self):
-        """0.75/0.20: sum <= 1, lower 0 — rejected."""
-        lower, upper, ff, accepted = self._bound([0.75, 0.2])
-        assert lower == pytest.approx(0.0)
-        assert upper == pytest.approx(0.2)
-        assert ff == pytest.approx(0.0)
-        assert accepted is False
-
-    def test_k2_loose_overlap_rejected(self):
-        """0.60/0.60: lower 0.20, ff 0.333 — rejected (ff < 2/3)."""
-        lower, upper, ff, accepted = self._bound([0.6, 0.6])
-        assert lower == pytest.approx(0.2)
-        assert upper == pytest.approx(0.6)
-        assert ff == pytest.approx(1 / 3)
-        assert accepted is False
-
-    def test_k2_near_absent_member_rejected(self):
-        """0.90/0.01: lower 0.0 — rejected."""
-        lower, upper, ff, accepted = self._bound([0.9, 0.01])
-        assert lower == pytest.approx(0.0)
-        assert accepted is False
-
-    def test_k3_equal_half_rejected(self):
-        """0.50 x3: lower 0.0 — rejected."""
-        lower, upper, ff, accepted = self._bound([0.5, 0.5, 0.5])
-        assert lower == pytest.approx(0.0)
-        assert accepted is False
-
-    def test_k5_many_members_weak_joint_rejected(self):
-        """0.75/1.00/0.76/0.80/0.90: lower 0.21, ff 0.28 — rejected."""
-        lower, upper, ff, accepted = self._bound([0.75, 1.0, 0.76, 0.8, 0.9])
-        assert lower == pytest.approx(0.21)
-        assert upper == pytest.approx(0.75)
-        assert ff == pytest.approx(0.21 / 0.75)
-        assert accepted is False
-
-    def test_k1_zero_frequency_rejected(self):
-        """k=1 with q=0: lower 0 — rejected despite ff convention."""
-        lower, upper, ff, accepted = self._bound([0.0])
-        assert lower == pytest.approx(0.0)
-        assert accepted is False
-
-    # ── properties ────────────────────────────────────────────────────────
-
-    def test_bounds_are_ordered(self):
-        """Invariant: 0 <= lower <= upper <= 1 and ff <= 1 over a sample grid."""
-        grid = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
-        for k in (1, 2, 3, 5):
-            for combo in __import__('itertools').product(grid, repeat=k):
-                lower, upper, ff, _accepted = self._bound(list(combo))
-                assert 0.0 <= lower <= upper <= 1.0 + 1e-12
-                assert 0.0 <= ff <= 1.0 + 1e-12
-
-    def test_acceptance_monotone_in_each_q(self):
-        """Raising any q never un-accepts a clause (metamorphic property)."""
-        grid = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
-        for k in (2, 3):
-            for combo in __import__('itertools').product(grid, repeat=k):
-                base = list(combo)
-                _, _, _, base_accepted = self._bound(base)
-                for i in range(k):
-                    for higher in grid:
-                        if higher <= base[i]:
-                            continue
-                        raised = list(base)
-                        raised[i] = higher
-                        _, _, _, raised_accepted = self._bound(raised)
-                        if base_accepted:
-                            assert raised_accepted, (base, i, higher)
-
-    def test_codon_path_agrees_at_equal_thresholds(self):
-        """Cross-validation: identical q-sets through _frechet_and_bound and
-        _compute_codon_frechet_states yield identical accept decisions.
-
-        The codon path enumerates candidate states; we drive it with one ALT
-        per position (biallelic) so each candidate's q_values are exactly the
-        chosen options, and compare the accepted set against the helper's
-        decisions for the same q vectors. Note the codon path includes the
-        implicit reference option, so we match states by their q vector.
-        """
-        from respro.core.combined_snp import _compute_codon_frechet_states
-        grid = [0.2, 0.4, 0.6, 0.8, 1.0]
-        for q in __import__('itertools').product(grid, repeat=2):
-            # Codon input: two positions, one ALT each; the ALT base is a
-            # placeholder (the codon path only consumes frequencies here —
-            # translation may yield '?' but bounds and acceptance are
-            # frequency-only quantities).
-            variants = [
-                {'codon_pos': 0, 'alts': [('T', q[0])]},
-                {'codon_pos': 1, 'alts': [('T', q[1])]},
-            ]
-            states = _compute_codon_frechet_states(variants, 'AAA', self.MIN_FRACTION)
-            # Codon enumerates 4 candidates: (alt,alt), (alt,ref), (ref,alt),
-            # (ref,ref). Find the all-ALT state (carries both members).
-            all_alt = next(
-                (s for s in states if len(s.member_indices) == 2), None
-            )
-            lower, upper, ff, accepted = self._bound(list(q))
-            if all_alt is None:
-                # Not combinable — skip cross-check for this input.
-                continue
-            assert all_alt.accepted == accepted, (q, all_alt.accepted, accepted)
-            assert all_alt.lower == pytest.approx(lower)
-            assert all_alt.upper == pytest.approx(upper)
-            assert all_alt.forced_fraction == pytest.approx(ff)
-
-    def test_custom_min_fraction_changes_acceptance(self):
-        """The threshold parameter is honoured: a clause rejected at 2/3 can
-        pass at a lower threshold and vice versa."""
-        loose = _frechet_and_bound([0.6, 0.6], 0.3)
-        strict = _frechet_and_bound([0.6, 0.6], 0.9)
-        assert loose[3] is True
-        assert strict[3] is False
-
-
-class TestFrechetEpsilonParameter:
-    """The eps parameter of match_formula_rules controls member gating and the
-    AND acceptance tolerance; the module constant is only the default."""
-
-    MIN_FRACTION = 2 / 3
-
-    def _make_ann(self, feature: str, codon_pos: int, ref_aa: str, alt_aa: str,
-                  *, effect_lower: float = 0.9, allele_freq: float = 0.9) -> AnnotatedVariant:
-        ann = AnnotatedVariant(
-            variant=VariantCall(
-                chrom='ref', pos=codon_pos * 3, ref='A', alt='T',
-                allele_freq=allele_freq, depth=100,
-            ),
-            feature_name=feature, codon_pos=codon_pos,
-            ref_aa=ref_aa, alt_aa=alt_aa, consequence='missense',
+        or_branch = match_formula_rules(
+            [_matched_ann(1, 'K', 'E', ma, effect_lower=0.9), _matched_ann(2, 'A', 'V', mb, effect_lower=0.8), _matched_ann(3, 'G', 'I', mc, effect_lower=0.85)],
+            [_formula_set('(mut_a AND mut_b) OR mut_c', [ma, mb, mc])],
+            min_fraction=self.MIN_FRACTION,
         )
-        return ann
+        assert len(or_branch) == 1 and or_branch[0].matched_member_ids == ['mut_c'] and or_branch[0].frechet_lower == pytest.approx(0.85)
 
-    def _atomic_rule(self, external_id: str, mutation: str, *, rule_id: int = 1,
-                     position: int = 1) -> ResistanceRule:
-        # Pure formula-member fixture; see TestMatchFormulaRules._atomic_rule.
-        return ResistanceRule(
-            id=rule_id,
-            feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='', position=position,
-            reference='K', mutation=mutation,
-            phenotype='resistant', external_id=external_id,
-            is_internal_formula_component=True,
+        # Mixed (A AND B) OR (C AND D) fires only on accepted clause.
+        mixed = match_formula_rules(
+            [_matched_ann(1, 'K', 'E', ma, effect_lower=0.6), _matched_ann(5, 'A', 'V', mb, effect_lower=0.6), _matched_ann(9, 'L', 'I', mc, effect_lower=0.9), _matched_ann(13, 'M', 'Q', md, effect_lower=0.9)],
+            [_formula_set('(mut_a AND mut_b) OR (mut_c AND mut_d)', [ma, mb, mc, md])],
+            min_fraction=self.MIN_FRACTION,
         )
+        assert len(mixed) == 1 and mixed[0].matched_member_ids == ['mut_c', 'mut_d'] and mixed[0].frechet_lower == pytest.approx(0.8)
 
-    def _formula(self, expression: str, members: list[ResistanceRule]) -> ResistanceRuleSet:
-        return ResistanceRuleSet(
-            id=1, drug_name='DrugA', drug_id=1,
-            phenotype='resistant', clinical_phenotype='unknown',
-            ic50='', fold_ic50='', score='', source='', group_name='Formula 1', comment='',
-            logic_expression=expression,
-            members=[
-                ResistanceRuleSetMember(
-                    id=idx, rule_set_id=1,
-                    feature_name=r.feature_name, feature_id=r.feature_id,
-                    reference_identifier=r.reference_identifier,
-                    position=r.position, reference=r.reference, mutation=r.mutation,
-                    external_id=r.external_id,
-                )
-                for idx, r in enumerate(members, start=1)
-                if r.external_id
-            ],
+        # XOR parity: 1 present fires, 2 present fails, 3 present fires with AND bound.
+        xor2 = _formula_set('(mut_a XOR mut_b)', [ma, mb])
+        assert match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.7)], [xor2], min_fraction=self.MIN_FRACTION)[0].frechet_lower == pytest.approx(0.7)
+        assert match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.9), _matched_ann(5, 'A', 'V', mb, effect_lower=0.9)], [xor2], min_fraction=self.MIN_FRACTION) == []
+        xor3 = match_formula_rules(
+            [_matched_ann(1, 'K', 'E', ma, effect_lower=1.0), _matched_ann(5, 'A', 'V', mb, effect_lower=1.0), _matched_ann(9, 'L', 'I', mc, effect_lower=0.7)],
+            [_formula_set('(mut_a XOR mut_b XOR mut_c)', [ma, mb, mc])],
+            min_fraction=self.MIN_FRACTION,
         )
+        assert len(xor3) == 1 and xor3[0].frechet_lower == pytest.approx(0.7) and xor3[0].member_count == 3
 
-    def test_member_gate_uses_passed_eps(self) -> None:
-        """A member whose effect lower bound sits between default eps and a
-        larger passed eps is dropped when the larger eps is supplied."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=1e-7, allele_freq=1e-7)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.9, allele_freq=0.9)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 1e-7
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.9
+        # NOT semantics: present blocks NOT; absent fires; pure-NOT compound/AND/XOR fire with 0.0 lower.
+        not_f = _formula_set('(mut_a AND (NOT mut_b))', [ma, mb])
+        assert match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.9), _matched_ann(5, 'A', 'V', mb, effect_lower=0.6)], [not_f], min_fraction=self.MIN_FRACTION) == []
+        h_not = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.8)], [not_f], min_fraction=self.MIN_FRACTION)
+        assert len(h_not) == 1 and h_not[0].frechet_lower == pytest.approx(0.8)
+        for expr, mems, anns in [
+            ('NOT (mut_a AND mut_b)', [ma, mb], [_matched_ann(1, 'K', 'E', ma, effect_lower=0.9)]),
+            ('(NOT mut_a AND NOT mut_b)', [ma, mb], []),
+            ('(NOT mut_a XOR NOT mut_b XOR NOT mut_c)', [ma, mb, mc], []),
+        ]:
+            h = match_formula_rules(anns, [_formula_set(expr, mems)], min_fraction=self.MIN_FRACTION)
+            assert len(h) == 1 and h[0].frechet_lower == 0.0 and h[0].matched_variants == []
 
-        # Default eps (1e-9): 1e-7 > eps, so mut_a contributes; the AND has
-        # lower = 1e-7 + 0.9 - 1 = -0.1 → clamped 0 → rejected. No hit either
-        # way, so gate the member directly with a single-member formula.
-        single = self._formula('mut_a', [mut_a])
-        hits_default = match_formula_rules(
-            [ann_a], [single], min_fraction=self.MIN_FRACTION,
-        )
-        hits_large = match_formula_rules(
-            [ann_a], [single], min_fraction=self.MIN_FRACTION, eps=1e-6,
-        )
-        assert len(hits_default) == 1
-        assert hits_default[0].frechet_lower == pytest.approx(1e-7)
-        assert len(hits_large) == 0
+    def test_member_selection_zero_aa_gate_eps_and_determinism(self) -> None:
+        ma = _formula_rule('mut_a', 'E', rule_id=1, position=1)
+        mb = _formula_rule('mut_b', 'V', rule_id=2, position=5)
 
-    def test_and_acceptance_uses_passed_eps(self) -> None:
-        """The AND clause acceptance tolerance (min_fraction - eps) uses the
-        passed eps: raising eps can flip a boundary forced_fraction."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        formula = self._formula('(mut_a AND mut_b)', [mut_a, mut_b])
-        # lower = 0.54, upper = 0.74, ff = 0.7297...; min_fraction = 0.73.
-        # With eps=1e-9: ff (0.7297) < 0.73 - 1e-9 → rejected.
-        # With eps=0.001: ff (0.7297) >= 0.73 - 0.001 = 0.729 → accepted.
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.8, allele_freq=0.8)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.74, allele_freq=0.74)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.8
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.74
+        # Zero amino-acid freq member cannot receive a rule match or satisfy AND.
+        ann_zero = _matched_ann(1, 'K', 'E', None, effect_lower=0.9)
+        ann_zero.is_combined_codon_event = True
+        ann_zero.single_exchange_aa_freq = 0.0
+        match_rules([ann_zero], [ma])
+        assert ann_zero.rule_matches == []
+        assert match_formula_rules([ann_zero, _matched_ann(5, 'A', 'V', mb)], [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION) == []
 
-        hits_default = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=0.73,
-        )
-        hits_loose = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=0.73, eps=1e-3,
-        )
-        assert len(hits_default) == 0
-        assert len(hits_loose) == 1
-        assert hits_loose[0].frechet_lower == pytest.approx(0.54)
+        # Member with no rule_matches never enters; higher effect_lower beats higher nucleotide AF.
+        or_res = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.95), _matched_ann(5, 'A', 'V', None, effect_lower=0.95)], [_formula_set('(mut_a OR mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION)
+        assert or_res[0].matched_variants[0].alt_aa == 'E'
+        sel = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.5, allele_freq=0.5), _matched_ann(1, 'K', 'E', ma, effect_lower=0.9, allele_freq=0.6)], [_formula_set('mut_a', [ma])], min_fraction=self.MIN_FRACTION)
+        assert sel[0].frechet_lower == pytest.approx(0.9)
+
+        # eps parameter controls member gate and AND acceptance tolerance.
+        ann_tiny = _matched_ann(1, 'K', 'E', ma, effect_lower=1e-7)
+        assert len(match_formula_rules([ann_tiny], [_formula_set('mut_a', [ma])], min_fraction=self.MIN_FRACTION)) == 1
+        assert match_formula_rules([ann_tiny], [_formula_set('mut_a', [ma])], min_fraction=self.MIN_FRACTION, eps=1e-6) == []
+
+        boundary_anns = [_matched_ann(1, 'K', 'E', ma, effect_lower=0.8), _matched_ann(5, 'A', 'V', mb, effect_lower=0.74)]
+        assert match_formula_rules(boundary_anns, [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=0.73) == []
+        assert match_formula_rules(boundary_anns, [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=0.73, eps=1e-3)[0].frechet_lower == pytest.approx(0.54)
+
+        # Deterministic across repeated runs.
+        dup_f = _formula_set('(mut_a AND mut_b) OR (mut_a AND mut_b)', [ma, mb])
+        h1 = match_formula_rules([_matched_ann(1, 'K', 'E', ma), _matched_ann(5, 'A', 'V', mb)], [dup_f], min_fraction=self.MIN_FRACTION)
+        h2 = match_formula_rules([_matched_ann(1, 'K', 'E', ma), _matched_ann(5, 'A', 'V', mb)], [dup_f], min_fraction=self.MIN_FRACTION)
+        assert (h1[0].matched_member_ids, h1[0].frechet_lower) == (h2[0].matched_member_ids, h2[0].frechet_lower)
+
+    def test_pure_or_single_member_dedup_guardrail(self) -> None:
+        real_a = _formula_rule('mut_a', 'E', rule_id=1, drug_id=1, is_internal=False)
+        real_b = _formula_rule('mut_b', 'V', rule_id=2, drug_id=1, is_internal=False)
+        diff_a = _formula_rule('mut_a', 'E', rule_id=1, drug_id=2, is_internal=False)
+        diff_b = _formula_rule('mut_b', 'V', rule_id=2, drug_id=2, is_internal=False)
+        internal_c = _formula_rule('mut_c', 'Q', rule_id=3, position=9, drug_id=0, is_internal=True)
+
+        # Suppressed for same-drug real atomic rule on pure OR; fires for different drug, AND/NOT, or internal-only member.
+        assert match_formula_rules([_matched_ann(1, 'K', 'E', real_a)], [_formula_set('(mut_a OR mut_b OR mut_c)', [real_a, real_b])], min_fraction=self.MIN_FRACTION) == []
+        assert len(match_formula_rules([_matched_ann(1, 'K', 'E', diff_a)], [_formula_set('(mut_a OR mut_b)', [diff_a, diff_b])], min_fraction=self.MIN_FRACTION)) == 1
+        assert len(match_formula_rules([_matched_ann(1, 'K', 'E', real_a)], [_formula_set('(mut_a AND (NOT mut_b))', [real_a, real_b])], min_fraction=self.MIN_FRACTION)) == 1
+        assert len(match_formula_rules([_matched_ann(9, 'K', 'Q', internal_c)], [_formula_set('(mut_a OR mut_b OR mut_c)', [real_a, real_b, internal_c])], min_fraction=self.MIN_FRACTION)) == 1
 
 
-class TestFrechetFormulaMatching:
-    """F3: Fréchet-gated match_formula_rules — new gating semantics.
+class TestRulesCliEndToEnd:
+    """End-to-end INS_any import/VCF/HTML flow and `respro add --validate` dry-run."""
 
-    Member frequency basis: rule_effect_aa_freq (matched effect lower), not
-    allele_freq. min_fraction from the decoupled [matching] key (default 2/3).
-    """
+    def test_ins_any_import_vcf_match_and_html_report(self, tmp_path: Path) -> None:
+        gb = tmp_path / 'tiny.gb'
+        write_genbank(gb, [{'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ, 'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}]}])
+        rules_tsv = tmp_path / 'rules.tsv'
+        rules_tsv.write_text('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\ngag\ttiny_ref\t2\tK\tins_any\tDrugA\tresistant\n')
+        db = tmp_path / 'project.db'
+        init_project(db_path=db, name='test_ins_any', genbank_paths=[gb], rules_tsv=rules_tsv, additional_info=False)
 
-    MIN_FRACTION = 2 / 3
+        conn = open_project_db(db)
+        try:
+            assert conn.execute('SELECT mutation FROM resistance_rule WHERE position = 1').fetchone()['mutation'] == 'INS_any'
+        finally:
+            conn.close()
 
-    def _make_ann(self, feature: str, codon_pos: int, ref_aa: str, alt_aa: str,
-                  *, effect_lower: float = 0.9, allele_freq: float = 0.9) -> AnnotatedVariant:
-        ann = AnnotatedVariant(
-            variant=VariantCall(
-                chrom='ref', pos=codon_pos * 3, ref='A', alt='T',
-                allele_freq=allele_freq, depth=100,
-            ),
-            feature_name=feature, codon_pos=codon_pos,
-            ref_aa=ref_aa, alt_aa=alt_aa, consequence='missense',
-        )
-        return ann
+        ref_fa = tmp_path / 'ref.fasta'
+        ref_fa.write_text(f'>tiny_ref\n{TINY_REF_SEQ}\n')
+        vcf = tmp_path / 'ins.vcf'
+        vcf.write_text(textwrap.dedent("""\
+            ##fileformat=VCFv4.2
+            ##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency">
+            ##INFO=<ID=DP,Number=1,Type=Integer,Description="Read Depth">
+            #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO
+            tiny_ref\t4\t.\tA\tAAAA\t100\tPASS\tAF=0.95;DP=500
+        """))
+        out = tmp_path / 'output'
+        res = CliRunner().invoke(app, ['vcf', '--project', str(db), '--vcf', str(vcf), '--ref-fasta', str(ref_fa), '--output', str(out), '--min-af', '0.01', '--min-depth', '0'])
+        assert res.exit_code == 0, res.output
+        assert '1 total database hits' in res.output
+        assert 'INS_any' in (out / 'ins.report.html').read_text()
 
-    def _atomic_rule(self, external_id: str, mutation: str, *, rule_id: int = 1,
-                     position: int = 1) -> ResistanceRule:
-        # Pure formula-member fixture; see TestMatchFormulaRules._atomic_rule.
-        return ResistanceRule(
-            id=rule_id,
-            feature_name='gag', feature_id=1,
-            drug_name='DrugA', drug_id=1,
-            reference_identifier='', position=position,
-            reference='K', mutation=mutation,
-            phenotype='resistant', external_id=external_id,
-            is_internal_formula_component=True,
-        )
+    def test_add_validate_checks_rules_without_writing(self, tmp_path: Path) -> None:
+        gb = tmp_path / 'tiny.gb'
+        write_genbank(gb, [{'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ, 'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}]}])
+        base_tsv = tmp_path / 'base.tsv'
+        base_tsv.write_text('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\ngag\ttiny_ref\t2\tK\tE\tDrugA\tresistant\n')
+        db = tmp_path / 'project.db'
+        init_project(db_path=db, name='test', genbank_paths=[gb], rules_tsv=base_tsv, additional_info=False)
 
-    def _formula(self, expression: str, members: list[ResistanceRule]) -> ResistanceRuleSet:
-        return ResistanceRuleSet(
-            id=1, drug_name='DrugA', drug_id=1,
-            phenotype='resistant', clinical_phenotype='unknown',
-            ic50='', fold_ic50='', score='', source='', group_name='Formula 1', comment='',
-            logic_expression=expression,
-            members=[
-                ResistanceRuleSetMember(
-                    id=idx, rule_set_id=1,
-                    feature_name=r.feature_name, feature_id=r.feature_id,
-                    reference_identifier=r.reference_identifier,
-                    position=r.position, reference=r.reference, mutation=r.mutation,
-                    external_id=r.external_id,
-                )
-                for idx, r in enumerate(members, start=1)
-                if r.external_id
-            ],
-        )
-
-    def test_and_with_members_below_old_gate_fires(self) -> None:
-        """AND 0.80/0.74: old 0.75 gate drops the 0.74 member; Fréchet policy
-        accepts (lower 0.54, ff 0.730 >= 2/3)."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        formula = self._formula('(mut_a AND mut_b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.80, allele_freq=0.80)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.74, allele_freq=0.74)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.80
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.74
-
-        hits = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == pytest.approx(0.54)
-        assert hits[0].forced_fraction == pytest.approx(0.54 / 0.74)
-        assert hits[0].member_count == 2
-
-    def test_and_loose_overlap_rejected(self) -> None:
-        """AND 0.60/0.60: lower 0.20, ff 0.333 < 2/3 — no hit."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        formula = self._formula('(mut_a AND mut_b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.6, allele_freq=0.6)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.6, allele_freq=0.6)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.6
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.6
-
-        hits = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert hits == []
-
-    def test_or_winning_member_below_old_gate_fires_at_its_lower(self) -> None:
-        """OR with the winner at 0.6: old gate would drop it entirely; now fires
-        with frechet_lower = the winning member's effect lower."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        formula = self._formula('(mut_a OR mut_b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.6, allele_freq=0.6)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.5, allele_freq=0.5)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.6
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.5
-
-        hits = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert len(hits) == 1
-        assert len(hits[0].matched_variants) == 1
-        assert hits[0].matched_variants[0].alt_aa == 'E'
-        assert hits[0].frechet_lower == pytest.approx(0.6)
-        assert hits[0].forced_fraction == pytest.approx(1.0)
-        assert hits[0].member_count == 1
-
-    def test_xor_exactly_one_present_fires(self) -> None:
-        """XOR with one member present: fires at that member's lower."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        formula = self._formula('(mut_a XOR mut_b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.7, allele_freq=0.7)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.7
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=self.MIN_FRACTION)
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == pytest.approx(0.7)
-        assert hits[0].matched_variants[0].alt_aa == 'E'
-
-    def test_xor_two_present_does_not_fire(self) -> None:
-        """XOR with two present members: parity-even — no hit."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('(a XOR b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.9, allele_freq=0.9)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.9, allele_freq=0.9)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.9
-
-        hits = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert hits == []
-
-    def test_xor_three_present_fires_with_and_bound(self) -> None:
-        """XOR parity with three present: fires; frequency = Fréchet AND-bound
-        over the present set (1.0/1.0/0.7 -> lower 0.7, ff 1.0)."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        mut_c = self._atomic_rule('c', 'I', rule_id=3)
-        formula = self._formula('(a XOR b XOR c)', [mut_a, mut_b, mut_c])
-        anns = []
-        for rule, pos, ref, alt, lower in (
-            (mut_a, 1, 'K', 'E', 1.0), (mut_b, 5, 'A', 'V', 1.0), (mut_c, 9, 'L', 'I', 0.7),
-        ):
-            ann = self._make_ann('gag', pos, ref, alt, effect_lower=lower, allele_freq=lower)
-            ann.rule_matches = [rule]
-            ann.rule_effect_aa_freq[rule.id] = lower
-            anns.append(ann)
-
-        hits = match_formula_rules(
-            anns, [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == pytest.approx(0.7)
-        assert hits[0].member_count == 3
-        assert {v.alt_aa for v in hits[0].matched_variants} == {'E', 'V', 'I'}
-
-    def test_mixed_expression_fires_only_on_accepted_clause(self) -> None:
-        """(A AND B) OR (C AND D): first clause loose (rejected), second tight
-        (accepted) — fires on C+D with their joint lower."""
-        mut_a = self._atomic_rule('mut_a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('mut_b', 'V', rule_id=2)
-        mut_c = self._atomic_rule('mut_c', 'I', rule_id=3)
-        mut_d = self._atomic_rule('mut_d', 'Q', rule_id=4)
-        formula = self._formula('(mut_a AND mut_b) OR (mut_c AND mut_d)',
-                                [mut_a, mut_b, mut_c, mut_d])
-        anns = []
-        for rule, pos, ref, alt, lower in (
-            (mut_a, 1, 'K', 'E', 0.6), (mut_b, 5, 'A', 'V', 0.6),
-            (mut_c, 9, 'L', 'I', 0.9), (mut_d, 13, 'M', 'Q', 0.9),
-        ):
-            ann = self._make_ann('gag', pos, ref, alt, effect_lower=lower, allele_freq=lower)
-            ann.rule_matches = [rule]
-            ann.rule_effect_aa_freq[rule.id] = lower
-            anns.append(ann)
-
-        hits = match_formula_rules(
-            anns, [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert len(hits)  == 1
-        assert {v.alt_aa for v in hits[0].matched_variants} == {'I', 'Q'}
-        assert hits[0].frechet_lower == pytest.approx(0.8)
-        assert hits[0].matched_member_ids == ['mut_c', 'mut_d']
-
-    def test_not_compound_operand_is_pure_boolean(self) -> None:
-        """NOT (A AND B) with A present, B absent: the compound is False, so
-        NOT makes it True — fires with frechet_lower = 0.0 (no positive
-        evidence)."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('NOT (a AND b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.9, allele_freq=0.9)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=self.MIN_FRACTION)
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == 0.0
-        assert hits[0].matched_variants == []
-
-    def test_and_of_absent_not_members_fires_without_frequency(self) -> None:
-        """A true AND consisting only of NOT operands has no positive
-        contributors, so it fires with a zero reported frequency."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('(NOT a AND NOT b)', [mut_a, mut_b])
-
-        hits = match_formula_rules([], [formula], min_fraction=self.MIN_FRACTION)
-
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == 0.0
-        assert hits[0].forced_fraction == 0.0
-        assert hits[0].matched_member_ids == []
-        assert hits[0].matched_variants == []
-
-    def test_odd_xor_of_absent_not_members_fires_without_frequency(self) -> None:
-        """An odd XOR chain of true NOT operands fires with no positive
-        contributors and therefore a zero reported frequency."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        mut_c = self._atomic_rule('c', 'I', rule_id=3)
-        formula = self._formula('(NOT a XOR NOT b XOR NOT c)', [mut_a, mut_b, mut_c])
-
-        hits = match_formula_rules([], [formula], min_fraction=self.MIN_FRACTION)
-
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == 0.0
-        assert hits[0].forced_fraction == 0.0
-        assert hits[0].matched_member_ids == []
-        assert hits[0].matched_variants == []
-
-    def test_formula_firing_only_via_not_reports_zero_lower(self) -> None:
-        """A AND (NOT B) with A present: fires; frequency comes from the
-        positive member A (NOT carries no frequency)."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('(a AND (NOT b))', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.8, allele_freq=0.8)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.8
-
-        hits = match_formula_rules([ann_a], [formula], min_fraction=self.MIN_FRACTION)
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == pytest.approx(0.8)
-        assert hits[0].matched_variants[0].alt_aa == 'E'
-
-    def test_no_rule_match_member_never_enters(self) -> None:
-        """A member with no rule match never enters the evaluation regardless
-        of its nucleotide allele_freq."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('(a OR b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.95, allele_freq=0.95)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.95
-        # ann_b has a high nucleotide AF but NO rule match.
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.95, allele_freq=0.95)
-        ann_b.rule_matches = []
-
-        hits = match_formula_rules(
-            [ann_a, ann_b], [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert len(hits) == 1
-        assert hits[0].matched_variants[0].alt_aa == 'E'
-        assert hits[0].frechet_lower == pytest.approx(0.95)
-
-    def test_higher_effect_lower_wins_member_selection(self) -> None:
-        """Two annotations for the same member: the one with the higher effect
-        lower wins (not the higher nucleotide AF)."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        formula = self._formula('a', [mut_a])
-        ann_low = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.5, allele_freq=0.5)
-        ann_low.rule_matches = [mut_a]
-        ann_low.rule_effect_aa_freq[mut_a.id] = 0.5
-        ann_high = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.9, allele_freq=0.6)
-        ann_high.rule_matches = [mut_a]
-        ann_high.rule_effect_aa_freq[mut_a.id] = 0.9
-
-        hits = match_formula_rules(
-            [ann_low, ann_high], [formula], min_fraction=self.MIN_FRACTION,
-        )
-        assert len(hits) == 1
-        assert hits[0].frechet_lower == pytest.approx(0.9)
-
-    def test_min_fraction_override_changes_gating(self) -> None:
-        """The min_fraction parameter is honoured: a clause rejected at 2/3
-        passes at 0.3."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('(a AND b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.6, allele_freq=0.6)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.6, allele_freq=0.6)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.6
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.6
-
-        hits = match_formula_rules([ann_a, ann_b], [formula], min_fraction=0.3)
-        assert len(hits) == 1
-
-    def test_deterministic_across_runs(self) -> None:
-        """Two identical invocations produce identical hits and ordering."""
-        mut_a = self._atomic_rule('a', 'E', rule_id=1)
-        mut_b = self._atomic_rule('b', 'V', rule_id=2)
-        formula = self._formula('(a AND b) OR (a AND b)', [mut_a, mut_b])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.9, allele_freq=0.9)
-        ann_b = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.9, allele_freq=0.9)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.9
-
-        hits1 = match_formula_rules([ann_a, ann_b], [formula], min_fraction=self.MIN_FRACTION)
-        # rule_matches mutate in place; rebuild annotations for run 2.
-        ann_a2 = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.9, allele_freq=0.9)
-        ann_a2.rule_matches = [mut_a]
-        ann_a2.rule_effect_aa_freq[mut_a.id] = 0.9
-        ann_b2 = self._make_ann('gag', 5, 'A', 'V', effect_lower=0.9, allele_freq=0.9)
-        ann_b2.rule_matches = [mut_b]
-        ann_b2.rule_effect_aa_freq[mut_b.id] = 0.9
-        hits2 = match_formula_rules([ann_a2, ann_b2], [formula], min_fraction=self.MIN_FRACTION)
-        assert len(hits1) == len(hits2) == 1
-        assert hits1[0].matched_member_ids == hits2[0].matched_member_ids
-        assert hits1[0].frechet_lower == hits2[0].frechet_lower
-
-    def test_or_expression_selects_highest_lower_bound_branch(self) -> None:
-        mut_a = self._atomic_rule('M1', 'E', rule_id=10)
-        mut_b = self._atomic_rule('M2', 'V', rule_id=11)
-        mut_c = self._atomic_rule('M3', 'D', rule_id=12)
-        formula = self._formula('(M1 AND M2) OR M3', [mut_a, mut_b, mut_c])
-        ann_a = self._make_ann('gag', 1, 'K', 'E', effect_lower=0.9, allele_freq=0.9)
-        ann_b = self._make_ann('gag', 2, 'A', 'V', effect_lower=0.8, allele_freq=0.8)
-        ann_c = self._make_ann('gag', 3, 'G', 'D', effect_lower=0.85, allele_freq=0.85)
-        ann_a.rule_matches = [mut_a]
-        ann_a.rule_effect_aa_freq[mut_a.id] = 0.9
-        ann_b.rule_matches = [mut_b]
-        ann_b.rule_effect_aa_freq[mut_b.id] = 0.8
-        ann_c.rule_matches = [mut_c]
-        ann_c.rule_effect_aa_freq[mut_c.id] = 0.85
-
-        # (M1 AND M2) has Fréchet lower 0.70 (max member 0.90), while M3 has lower 0.85.
-        hits = match_formula_rules([ann_a, ann_b, ann_c], [formula], min_fraction=self.MIN_FRACTION)
-        assert len(hits) == 1
-        assert hits[0].matched_member_ids == ['M3']
-        assert hits[0].frechet_lower == pytest.approx(0.85)
-
-    def test_match_rules_combined_dedup_keeps_max_freq_and_rejects_indel_mismatch(self) -> None:
-        rule = ResistanceRule(
-            id=1, feature_name='g', feature_id=1, drug_name='DrugA', drug_id=1,
-            reference_identifier='ref', position=1, reference='K', mutation='E',
-            phenotype='resistant',
-        )
-        a_low = AnnotatedVariant(
-            variant=VariantCall(chrom='g', pos=3, ref='A', alt='G', allele_freq=0.2),
-            feature_name='g', codon_pos=1, ref_aa='K', alt_aa='E', consequence='missense',
-            is_combined_codon_event=True,
-        )
-        a_high = AnnotatedVariant(
-            variant=VariantCall(chrom='g', pos=4, ref='A', alt='G', allele_freq=0.8),
-            feature_name='g', codon_pos=1, ref_aa='K', alt_aa='E', consequence='missense',
-            is_combined_codon_event=True,
-        )
-        match_rules([a_low, a_high], [rule])
-        assert len(a_low.rule_matches) == 0
-        assert len(a_high.rule_matches) == 1
-
-        del_ann = AnnotatedVariant(
-            variant=VariantCall(chrom='g', pos=3, ref='AAA', alt='A', allele_freq=1.0),
-            feature_name='g', codon_pos=1, ref_aa='KE', alt_aa='E',
-            consequence='deletion',
-        )
-        match_rules([del_ann], [rule])
-        assert del_ann.rule_matches == []
-
-    def test_canonical_del_aa_insertion_rule_does_not_match_deletions_and_del_sentinel_is_isolated(self) -> None:
-        from respro.core.rules import _indel_anchor_mismatch_warning, _matches_rule_alleles
-
-        # Uppercase 'DEL' is the 3-AA insertion Asp-Glu-Leu (e.g. D50DEL), NOT a deletion sentinel.
-        assert not _matches_rule_alleles(
-            reference='D', mutation='DEL', ann_ref='KD', ann_alt='K', ann_consequence='deletion',
-        )
-        assert not _matches_rule_alleles(
-            reference='D', mutation='DEL', ann_ref='D', ann_alt='del', ann_consequence='deletion',
-        )
-        assert _matches_rule_alleles(
-            reference='D', mutation='DEL', ann_ref='D', ann_alt='DEL', ann_consequence='insertion',
-        )
-
-        # Lowercase 'del' sentinel matches deletions only and never emits anchor-mismatch warnings.
-        assert _matches_rule_alleles(
-            reference='M', mutation='del', ann_ref='M', ann_alt='del', ann_consequence='deletion',
-        )
-        assert not _matches_rule_alleles(
-            reference='M', mutation='del', ann_ref='M', ann_alt='MEL', ann_consequence='insertion',
-        )
-        assert not _matches_rule_alleles(
-            reference='', mutation='del', ann_ref='?', ann_alt='?', ann_consequence='deletion',
-        )
-        assert _indel_anchor_mismatch_warning(
-            rule_reference='M', rule_mutation='del', ann_ref='K', ann_alt='KGG',
-            ann_consequence='insertion', feature_name='g', codon_pos=0,
-        ) is None
-        assert _indel_anchor_mismatch_warning(
-            rule_reference='MKAL', rule_mutation='del', ann_ref='AMKAL', ann_alt='A',
-            ann_consequence='deletion', feature_name='g', codon_pos=0,
-        ) is None
-        assert _indel_anchor_mismatch_warning(
-            rule_reference='AM', rule_mutation='A', ann_ref='M', ann_alt='del',
-            ann_consequence='deletion', feature_name='g', codon_pos=0,
-        ) is None
+        add_tsv = tmp_path / 'add.tsv'
+        add_tsv.write_text('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\ngag\ttiny_ref\t6\tP\tV\tDrugA\tresistant\n')
+        res = CliRunner().invoke(app, ['add', '--project', str(db), '--rules', str(add_tsv), '--validate', '--no-additional-info'])
+        assert res.exit_code == 0 and 'Rules validation passed' in res.output
+        conn = open_project_db(db)
+        try:
+            assert conn.execute('SELECT COUNT(*) FROM resistance_rule').fetchone()[0] == 1
+        finally:
+            conn.close()
