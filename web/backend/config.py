@@ -247,6 +247,13 @@ _SECRET_QUERY_KEYS = frozenset({'password', 'passwd', 'secret', 'token', 'auth'}
 _URL_TOKEN_RE = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://[^\s"\'<>()\[\]{}]+')
 _HOST_TOKEN_RE = re.compile(r'^(?:\[[^\[\]\s]+\](?::\d+)?|[A-Za-z0-9._-]+(?::\d+)?)$')
 _TRAILING_PUNCT = '.,;:!?)}\'"`]'
+_LOG_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+
+def sanitize_log_value(value: str) -> str:
+    """Remove CR/LF and ASCII control characters from *value* before logging."""
+    cleaned = value.replace('\r', '').replace('\n', '')
+    return _LOG_CONTROL_RE.sub('', cleaned)
 
 
 def _is_unix_scheme(scheme: str) -> bool:

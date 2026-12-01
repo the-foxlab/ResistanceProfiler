@@ -30,6 +30,7 @@ from web.backend.config import (
     parse_int_env,
     redact_redis_text,
     redact_redis_url,
+    sanitize_log_value,
     sanitize_redis_client_error,
 )
 from web.backend.startup_config import is_path_within_allowed_roots
@@ -478,7 +479,11 @@ def _record_owned(
                 pipe.execute()
             return record_id
         except (redis.RedisError, OSError) as exc:
-            logger.warning('Owned record write failed for %s: %s', key, redact_redis_text(str(exc)))
+            logger.warning(
+                'Owned record write failed for %s: %s',
+                sanitize_log_value(key),
+                sanitize_log_value(redact_redis_text(str(exc))),
+            )
             invalidate_redis_pool(getattr(client, 'connection_pool', None), mark_unavailable=not required)
             if required:
                 raise SessionBackendError('Session store unavailable.') from exc
@@ -521,7 +526,11 @@ def fetch_owned_record(
                 fields=decoded,
             )
         except (redis.RedisError, OSError) as exc:
-            logger.debug('Owned record fetch failed for %s: %s', key, redact_redis_text(str(exc)))
+            logger.debug(
+                'Owned record fetch failed for %s: %s',
+                sanitize_log_value(key),
+                sanitize_log_value(redact_redis_text(str(exc))),
+            )
             invalidate_redis_pool(getattr(client, 'connection_pool', None), mark_unavailable=not required)
             if required:
                 raise SessionBackendError('Session store unavailable.') from exc
@@ -601,7 +610,11 @@ def claim_owned_record_field(
                     raise
                 return _claim_owned_via_transaction(client, key, field, value, target_ttl, default_ttl)
         except (redis.RedisError, OSError) as exc:
-            logger.warning('Owned record claim failed for %s: %s', key, redact_redis_text(str(exc)))
+            logger.warning(
+                'Owned record claim failed for %s: %s',
+                sanitize_log_value(key),
+                sanitize_log_value(redact_redis_text(str(exc))),
+            )
             invalidate_redis_pool(getattr(client, 'connection_pool', None), mark_unavailable=not required)
             if required:
                 raise SessionBackendError('Session store unavailable.') from exc
@@ -642,7 +655,11 @@ def delete_owned_record(
         try:
             return bool(client.delete(key))
         except (redis.RedisError, OSError) as exc:
-            logger.debug('Owned record delete failed for %s: %s', key, redact_redis_text(str(exc)))
+            logger.debug(
+                'Owned record delete failed for %s: %s',
+                sanitize_log_value(key),
+                sanitize_log_value(redact_redis_text(str(exc))),
+            )
             invalidate_redis_pool(getattr(client, 'connection_pool', None), mark_unavailable=not required)
             if required:
                 raise SessionBackendError('Session store unavailable.') from exc

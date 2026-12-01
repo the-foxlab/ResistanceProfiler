@@ -69,6 +69,15 @@ def _establish_session(client: TestClient) -> str:
     return hash_session_token(token)
 
 
+def _parse_csp_directives(header: str) -> dict[str, set[str]]:
+    directives: dict[str, set[str]] = {}
+    for part in header.split(';'):
+        tokens = part.strip().split()
+        if tokens:
+            directives[tokens[0].lower()] = set(tokens[1:])
+    return directives
+
+
 class TestPreParseMultipartAdmission:
     """S2 / WA-014: Streaming multipart upload admission before Starlette spools."""
 
@@ -460,13 +469,14 @@ class TestSecurityHeadersCspAndOriginCsrf:
 
         spa = client.get('/')
         assert spa.status_code == 200
-        spa_csp = spa.headers.get('content-security-policy', '')
-        assert "script-src 'self'" in spa_csp
-        assert "script-src 'self' 'unsafe-inline'" not in spa_csp
-        assert 'https://uni-freiburg.de' in spa_csp
-        assert 'https://*.uni-freiburg.de' in spa_csp
-        assert 'https://www.uniklinik-freiburg.de' in spa_csp
-        assert 'https://pubchem.ncbi.nlm.nih.gov' in spa_csp
+        spa_directives = _parse_csp_directives(spa.headers.get('content-security-policy', ''))
+        assert spa_directives.get('script-src') == {"'self'"}
+        assert {
+            'https://uni-freiburg.de',
+            'https://*.uni-freiburg.de',
+            'https://www.uniklinik-freiburg.de',
+            'https://pubchem.ncbi.nlm.nih.gov',
+        }.issubset(spa_directives.get('img-src', set()))
         assert spa.headers.get('x-content-type-options') == 'nosniff'
         assert spa.headers.get('referrer-policy') == 'no-referrer'
         assert spa.headers.get('x-frame-options') == 'DENY'

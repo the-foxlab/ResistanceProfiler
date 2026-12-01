@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from respro.db.schema import PROJECT_SCHEMA_SQL, _configure_connection, _validate_schema
+from web.backend.config import sanitize_log_value
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,11 @@ def open_resolved_project_db_readonly(
     try:
         return candidate, open_project_db_readonly(candidate)
     except (FileNotFoundError, OSError, sqlite3.Error, ValueError) as exc:
-        logger.warning('Requested project database %s is invalid: %s', database_id, exc)
+        logger.warning(
+            'Requested project database %s is invalid: %s',
+            sanitize_log_value(candidate.name),
+            sanitize_log_value(str(exc)),
+        )
         raise ValueError(f'Project database {database_id!r} is invalid or corrupt.') from exc
 
 

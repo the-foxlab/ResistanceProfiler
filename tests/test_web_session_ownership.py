@@ -17,7 +17,12 @@ from fastapi.testclient import TestClient
 from rq import Queue
 
 from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ
-from web.backend.config import redact_redis_text, redact_redis_url, sanitize_redis_client_error
+from web.backend.config import (
+    redact_redis_text,
+    redact_redis_url,
+    sanitize_log_value,
+    sanitize_redis_client_error,
+)
 from web.backend.main import create_app
 from web.backend.services import session as session_service
 from web.backend.services.session import (
@@ -904,3 +909,33 @@ class TestRedactRedisUrl:
         assert time.perf_counter() - t0 < 0.5
         assert 'secret' not in redacted
         assert 'redis://user:***@127.0.0.1:6379/0' in redacted
+
+    def test_sanitize_log_value_strips_newlines_and_control_chars(self) -> None:
+        raw = 'respro:artifact:abc\r\nWARNING forged\x1b[31m\x00'
+        assert sanitize_log_value(raw) == 'respro:artifact:abcWARNING forged[31m'
+
+    def test_owned_record_error_logs_strip_injected_newlines(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        class _FailingRedis:
+            connection_pool = None
+
+            def hgetall(self, _key: str) -> dict[str, str]:
+                raise redis.ConnectionError('boom\r\nforged-exc')
+
+            def eval(self, *_args: Any) -> int:
+                raise redis.ConnectionError('boom\nforged-eval')
+
+        monkeypatch.setattr(session_service, '_redis_connection', lambda: _FailingRedis())
+        injected_id = 'abc\r\nWARNING forged log entry'
+        with caplog.at_level(logging.DEBUG, logger=session_service.logger.name):
+            assert fetch_owned_record('artifact', injected_id, deployment_mode='local') is None
+            assert not claim_owned_record_field('upload', injected_id, 'job_id', 'j1', deployment_mode='local')
+
+        messages = [rec.getMessage() for rec in caplog.records if 'Owned record' in rec.getMessage()]
+        assert len(messages) == 2
+        for msg in messages:
+            assert '\n' not in msg
+            assert '\r' not in msg
