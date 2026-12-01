@@ -75,8 +75,9 @@ def build_project_db(
                 feats = [{'name': 'gag', 'protein': 'Gag', 'start': 0, 'end': 90, 'strand': '+', 'nt_sequence': 'ATG' * 30}]
             for feat in feats:
                 conn.execute(
-                    'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    'INSERT INTO feature (reference_id, name, protein, start, end, strand, '
+                    'codon_start, nt_sequence, feature_type, parent_feature_name, has_rules) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (
                         ref_id,
                         feat['name'],
@@ -84,7 +85,11 @@ def build_project_db(
                         feat.get('start', 0),
                         feat.get('end', 90),
                         feat.get('strand', '+'),
+                        feat.get('codon_start', 0),
                         feat.get('nt_sequence', 'ATG' * 30),
+                        feat.get('feature_type', 'CDS'),
+                        feat.get('parent_feature_name', ''),
+                        feat.get('has_rules', 0),
                     ),
                 )
                 fid = int(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
@@ -98,9 +103,18 @@ def build_project_db(
                 conn.execute('INSERT INTO drug (project_id, name) VALUES (?, ?)', (1, drug_name))
                 drug_ids[drug_name] = int(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
 
-            ref_name = rule.get('ref_name', default_ref_name)
+            feat_spec = rule.get('feature')
+            if isinstance(feat_spec, tuple):
+                ref_name, feat_name = feat_spec
+            else:
+                feat_name = feat_spec
+                ref_name = rule.get('ref_name')
+                if ref_name is None and feat_name is not None:
+                    matches = [rn for (rn, fn) in feature_ids if fn == feat_name]
+                    ref_name = matches[0] if len(matches) == 1 else default_ref_name
+                elif ref_name is None:
+                    ref_name = default_ref_name
             assert ref_name is not None, 'rules require at least one reference'
-            feat_name = rule.get('feature')
             fid = (
                 feature_ids[(ref_name, feat_name)]
                 if feat_name is not None and (ref_name, feat_name) in feature_ids

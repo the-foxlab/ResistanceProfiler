@@ -1,6 +1,6 @@
-"""
-Tests for the CLI profile-vcf command — end-to-end integration.
-"""
+"""End-to-end tests for CLI `vcf`, `init`, `add`, and removed `export` commands."""
+
+from __future__ import annotations
 
 import json
 import sqlite3
@@ -24,559 +24,23 @@ from respro.db.schema import create_schema, init_results_db
 from respro.report.html.main import build_report_context
 from tests.conftest import TINY_REF_SEQ, make_profiling_result, write_genbank
 
+runner = CliRunner()
+_SHORT_SEQ = 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC'
 
-class TestProfileCli:
-    """End-to-end tests for the ``profile-vcf`` command."""
 
-    def test_profile_produces_html_with_vcf_based_name(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        """Running profile should produce an HTML report named after the input VCF."""
-        output_dir = tmp_path / 'results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-
-        html_path = output_dir / f'{sample_vcf.stem}.report.html'
-        assert html_path.exists()
-        html = html_path.read_text()
-        assert 'resistance profile' in html
-        assert 'Test Project' in html
-        assert 'tiny_ref' in html
-
-    def test_profile_vcf_writes_optional_json_export(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ) -> None:
-        output_dir = tmp_path / 'results_json'
-        results_db = tmp_path / 'results_json.db'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--output', str(output_dir),
-            '--results-db', str(results_db),
-            '--export', 'json',
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-
-        json_path = output_dir / f'{sample_vcf.stem}.results.json'
-        assert json_path.exists()
-        payload = json.loads(json_path.read_text(encoding='utf-8'))
-        assert set(payload.keys()) == {
-            'run',
-            'variant_result',
-            'coverage_gap',
-            'formula_rule_hit',
-            'sample_classification',
-            'references',
-        }
-        assert 'id' not in payload['run']
-        assert all('run_id' not in row for row in payload['variant_result'])
-
-    def test_profile_vcf_writes_optional_pdf_export(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ) -> None:
-        output_dir = tmp_path / 'results_pdf'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--output', str(output_dir),
-            '--export', 'pdf',
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-
-        pdf_path = output_dir / f'{sample_vcf.stem}.report.pdf'
-        assert pdf_path.exists()
-        assert pdf_path.read_bytes().startswith(b'%PDF')
-
-    def test_profile_produces_html(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        output_dir = tmp_path / 'html_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-
-        html_path = output_dir / f'{sample_vcf.stem}.report.html'
-        assert html_path.exists()
-        content = html_path.read_text()
-        assert 'resistance profile' in content
-
-    def test_profile_detects_resistance_hit(
-        self,
-        project_db: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        """VCF with A→G at pos 4 should trigger the K2E rule in gag."""
-        vcf_path = tmp_path / 'hit.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            'tiny_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n'
-        )
-        output_dir = tmp_path / 'hit_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-        assert '1 total database hits' in result.output
-
-    def test_profile_completion_panel_counts_formula_only_member_hits_as_database_hits(self) -> None:
-        variant = VariantCall(chrom='tiny_ref', pos=3, ref='A', alt='G', allele_freq=0.95, depth=500)
-        internal_rule = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='__formula_component__',
-            drug_id=1,
-            reference_identifier='tiny_ref',
-            position=1,
-            reference='K',
-            mutation='E',
-            phenotype='unknown',
-            external_id='mut_a',
-            is_internal_formula_component=True,
-        )
-        ann = AnnotatedVariant(
-            variant=variant,
-            feature_name='gag',
-            codon_pos=1,
-            ref_codon='AAA',
-            alt_codon='GAA',
-            ref_aa='K',
-            alt_aa='E',
-            consequence='missense',
-            rule_matches=[internal_rule],
-        )
-        rule_set = ResistanceRuleSet(
-            id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            phenotype='resistant',
-            group_name='formula_1',
-        )
-        result = make_profiling_result(
-            project_name='Test Project',
-            reference_name='tiny_ref',
-            sample_name='sample01',
-            vcf_name='sample.vcf',
-            reference_length_nt=12,
-            total_variants=1,
-            variants_in_cds=1,
-            resistance_hits=0,
-            annotations=[ann],
-            formula_hits=[FormulaRuleHit(rule_set=rule_set, matched_variants=[ann])],
-        )
-
-        console = Console(file=StringIO(), force_terminal=False, color_system=None, width=120)
-        _print_completion_panel(console, 'profile', result, {'html': Path('/tmp/report.html')})
-
-        output = console.file.getvalue()
-        assert '0 rule hit' in output
-        assert '1 formula rule hit' in output
-        assert '1 total database hits' in output
-
-    def test_completion_panel_total_hits_matches_sequence_feature_totals_for_complex_multi_hits(
-        self,
-    ) -> None:
-        """Cumulative totals must stay aligned across CLI and report feature cards."""
-        var_a = VariantCall(chrom='ref', pos=3, ref='A', alt='G', allele_freq=0.95, depth=500)
-        var_b = VariantCall(chrom='ref', pos=6, ref='C', alt='T', allele_freq=0.90, depth=450)
-        var_c = VariantCall(chrom='ref', pos=9, ref='G', alt='A', allele_freq=0.85, depth=420)
-        var_d = VariantCall(chrom='ref', pos=12, ref='T', alt='C', allele_freq=0.80, depth=400)
-
-        rule_a1 = ResistanceRule(
-            id=1,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='ref',
-            position=1,
-            reference='K',
-            mutation='E',
-            phenotype='resistant',
-        )
-        rule_b1 = ResistanceRule(
-            id=2,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugB',
-            drug_id=2,
-            reference_identifier='ref',
-            position=1,
-            reference='K',
-            mutation='E',
-            phenotype='resistant',
-        )
-        rule_a2 = ResistanceRule(
-            id=3,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='DrugA',
-            drug_id=1,
-            reference_identifier='ref',
-            position=2,
-            reference='A',
-            mutation='V',
-            phenotype='resistant',
-        )
-        rule_c1 = ResistanceRule(
-            id=4,
-            feature_name='pol',
-            feature_id=2,
-            drug_name='DrugC',
-            drug_id=3,
-            reference_identifier='ref',
-            position=3,
-            reference='D',
-            mutation='N',
-            phenotype='resistant',
-        )
-        internal_formula_member = ResistanceRule(
-            id=5,
-            feature_name='gag',
-            feature_id=1,
-            drug_name='__formula_component__',
-            drug_id=999,
-            reference_identifier='ref',
-            position=4,
-            reference='P',
-            mutation='S',
-            phenotype='unknown',
-            external_id='mut_formula',
-            is_internal_formula_component=True,
-        )
-
-        ann_a = AnnotatedVariant(
-            variant=var_a,
-            feature_name='gag',
-            codon_pos=1,
-            ref_codon='AAA',
-            alt_codon='GAA',
-            ref_aa='K',
-            alt_aa='E',
-            consequence='missense',
-            rule_matches=[rule_a1, rule_b1],
-        )
-        ann_b = AnnotatedVariant(
-            variant=var_b,
-            feature_name='gag',
-            codon_pos=2,
-            ref_codon='GCT',
-            alt_codon='GTT',
-            ref_aa='A',
-            alt_aa='V',
-            consequence='missense',
-            rule_matches=[rule_a2],
-        )
-        ann_c = AnnotatedVariant(
-            variant=var_c,
-            feature_name='pol',
-            codon_pos=3,
-            ref_codon='GAT',
-            alt_codon='AAT',
-            ref_aa='D',
-            alt_aa='N',
-            consequence='missense',
-            rule_matches=[rule_c1],
-        )
-        ann_d = AnnotatedVariant(
-            variant=var_d,
-            feature_name='pol',
-            codon_pos=4,
-            ref_codon='CCT',
-            alt_codon='TCT',
-            ref_aa='P',
-            alt_aa='S',
-            consequence='missense',
-            rule_matches=[internal_formula_member],
-        )
-
-        formula_rule_set_a = ResistanceRuleSet(
-            id=101,
-            drug_name='FormulaDrugX',
-            drug_id=11,
-            phenotype='resistant',
-            group_name='formula_x',
-        )
-        formula_rule_set_b = ResistanceRuleSet(
-            id=102,
-            drug_name='FormulaDrugY',
-            drug_id=12,
-            phenotype='resistant',
-            group_name='formula_y',
-        )
-        formula_rule_set_c = ResistanceRuleSet(
-            id=103,
-            drug_name='FormulaDrugZ',
-            drug_id=13,
-            phenotype='resistant',
-            group_name='formula_z',
-        )
-
-        formula_hits = [
-            FormulaRuleHit(rule_set=formula_rule_set_a, matched_variants=[ann_a, ann_b]),
-            FormulaRuleHit(rule_set=formula_rule_set_b, matched_variants=[ann_b, ann_c]),
-            FormulaRuleHit(rule_set=formula_rule_set_c, matched_variants=[ann_d]),
-        ]
-
-        result = make_profiling_result(
-            project_name='Test Project',
-            reference_name='ref',
-            sample_name='sample01',
-            vcf_name='sample.vcf',
-            reference_length_nt=100,
-            total_variants=4,
-            variants_in_cds=3,
-            resistance_hits=3,
-            annotations=[ann_a, ann_b, ann_c, ann_d],
-            formula_hits=formula_hits,
-        )
-
-        # direct rule matches: 2 (ann_a) + 1 (ann_b) + 1 (ann_c) + 0 (ann_d, formula-only) = 4
-        # formula fires: 3 (one per FormulaRuleHit)
-        # total database hits = 4 + 3 = 7
-        #
-        # per-feature formula attribution (1 per unique feature per formula hit):
-        #   formula_x members in {gag} → gag +1
-        #   formula_y members in {gag, pol} → gag +1, pol +1
-        #   formula_z members in {pol} → pol +1
-        # feature totals: gag = 3 direct + 2 formula = 5; pol = 1 direct + 2 formula = 3
-        # (feature sum = 8 > global total = 7 because formula_y spans two features)
-
-        console = Console(file=StringIO(), force_terminal=False, color_system=None, width=120)
-        _print_completion_panel(console, 'profile', result, {'html': Path('/tmp/report.html')})
-        cli_output = console.file.getvalue()
-
-        assert '4 rule hit' in cli_output
-        assert '3 formula rule hit' in cli_output
-        assert '7 total database hits' in cli_output
-
-        context = build_report_context(result, similarity_high=1, similarity_moderate=0)
-        cards_by_name = {card['name']: card for card in context['sequence_features']['cards']}
-        assert cards_by_name['gag']['database_hits'] == 5
-        assert cards_by_name['pol']['database_hits'] == 3
-
-    def test_profile_drops_variants_with_non_matching_vcf_chrom(
-        self,
-        project_db: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        """A VCF CHROM with no matching FASTA record header is a hard failure (preflight)."""
-        vcf_path = tmp_path / 'wrong_chrom.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            # This would trigger the K2E rule if CHROM were ignored.
-            'other_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n'
-        )
-        output_dir = tmp_path / 'wrong_chrom_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code != 0
-        assert 'no matching reference FASTA record' in (result.output + str(result.exception or ''))
-
-    def test_profile_with_results_db_creates_new_db(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        output_dir = tmp_path / 'results_with_db'
-        results_db = tmp_path / 'run_results.db'
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--results-db', str(results_db),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-        assert results_db.exists()
-
-        conn = sqlite3.connect(results_db)
-        row = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'results_meta'"
-        ).fetchone()
-        conn.close()
-        assert row is not None
-
-    def test_profile_with_results_db_accepts_existing_db(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        output_dir = tmp_path / 'results_existing_db'
-        results_db = tmp_path / 'existing_results.db'
-        conn = init_results_db(results_db)
-        conn.close()
-
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--results-db', str(results_db),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-
-    def test_profile_with_results_db_rejects_incompatible_existing_db(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        output_dir = tmp_path / 'results_invalid_db'
-        results_db = tmp_path / 'invalid_results.db'
-        conn = sqlite3.connect(results_db)
-        conn.execute('CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT)')
-        conn.commit()
-        conn.close()
-
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--results-db', str(results_db),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code != 0
-        assert 'schema mismatch' in (result.output + str(result.exception or '')).lower()
-
-    def test_profile_fails_when_ref_fasta_does_not_match_any_rule_feature(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        tmp_path: Path,
-    ):
-        # The FASTA record header must match the VCF CHROM (tiny_ref) to pass the preflight;
-        # the unrelated sequence then aligns to no internal CDS, so no record maps.
-        bad_fasta = tmp_path / 'bad_ref.fasta'
-        bad_fasta.write_text('>tiny_ref\nGATTACAGATTACAGATTACAGATTACA\n')
-
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(bad_fasta),
-            '--output', str(tmp_path / 'bad_results'),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code != 0
-        assert 'no cds matches found' in (result.output + str(result.exception or '')).lower()
-
-    def test_profile_vcf_with_bam_persists_coverage_gaps(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ) -> None:
-        bam_path = tmp_path / 'query.bam'
-        _write_partial_coverage_bam(bam_path)
-
-        results_db = tmp_path / 'results.db'
-        output_dir = tmp_path / 'bam_results'
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--bam', str(bam_path),
-            '--results-db', str(results_db),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '10',
-        ])
-
-        assert result.exit_code == 0, result.output
-        conn = sqlite3.connect(results_db)
-        count = conn.execute('SELECT COUNT(*) FROM coverage_gap').fetchone()[0]
-        conn.close()
-        assert count > 0
+def _invoke_vcf(
+    project_db: Path, vcf: Path, ref_fasta: Path, out_dir: Path, *extra: str,
+):
+    return runner.invoke(app, [
+        'vcf', '--project', str(project_db), '--vcf', str(vcf),
+        '--ref-fasta', str(ref_fasta), '--output', str(out_dir),
+        '--min-af', '0.01', '--min-depth', '0', *extra,
+    ])
 
 
 def _write_partial_coverage_bam(bam_path: Path) -> None:
     """Write a BAM with high depth only over the first 30 nt of tiny_ref."""
-    header = {
-        'HD': {'VN': '1.0'},
-        'SQ': [{'SN': 'tiny_ref', 'LN': len(TINY_REF_SEQ)}],
-    }
+    header = {'HD': {'VN': '1.0'}, 'SQ': [{'SN': 'tiny_ref', 'LN': len(TINY_REF_SEQ)}]}
     with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
         read_seq = TINY_REF_SEQ[:30]
         qualities = pysam.qualitystring_to_array('I' * len(read_seq))
@@ -594,479 +58,264 @@ def _write_partial_coverage_bam(bam_path: Path) -> None:
             read.template_length = 0
             read.query_qualities = qualities
             bam.write(read)
-
     pysam.index(str(bam_path))
 
 
-class TestInitCli:
-    """Test the ``init`` CLI command."""
+def _simple_gb(tmp_path: Path, name: str = 'ref.gb', *, rec_id: str = 'ref1', acc: str = 'REF1',
+               feat: str = 'gag', extra: dict | None = None) -> Path:
+    spec = {
+        'id': rec_id, 'accession': acc, 'sequence': _SHORT_SEQ,
+        'features': [{'feature': feat, 'protein': feat.title(), 'start': 1, 'end': 30, 'strand': '+'}],
+        **(extra or {}),
+    }
+    return write_genbank(tmp_path / name, [spec])
 
-    def test_init_creates_db(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'ref.gb',
-            [
-                {
-                    'id': 'myref',
-                    'accession': 'MYREF001',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
 
-        rules_tsv = tmp_path / 'rules.tsv'
-        rules_tsv.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\n'
-            'NC_000001\tgag\t2\tK\tE\tDrugX\tresistant\n'
-        )
+# ── `respro vcf` CLI integration ──────────────────────────────────────────────
 
-        db_path = tmp_path / 'project.db'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'init',
-            '--name', 'CLI Test',
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_tsv),
-            '--output', str(db_path),
+class TestProfileCli:
+    def test_vcf_html_json_pdf_and_results_db_outputs(
+        self, project_db: Path, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
+    ) -> None:
+        results_db = tmp_path / 'results.db'
+        out1 = tmp_path / 'out_json'
+        r1 = _invoke_vcf(project_db, sample_vcf, sample_ref_fasta, out1, '--results-db', str(results_db), '--export', 'json')
+        assert r1.exit_code == 0, r1.output
+
+        html = (out1 / f'{sample_vcf.stem}.report.html').read_text()
+        assert 'resistance profile' in html and 'Test Project' in html and 'tiny_ref' in html
+
+        payload = json.loads((out1 / f'{sample_vcf.stem}.results.json').read_text(encoding='utf-8'))
+        assert set(payload.keys()) == {'run', 'variant_result', 'coverage_gap', 'formula_rule_hit', 'sample_classification', 'references'}
+        assert 'id' not in payload['run'] and all('run_id' not in r for r in payload['variant_result'])
+
+        conn = sqlite3.connect(results_db)
+        conn.row_factory = sqlite3.Row
+        try:
+            assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='results_meta'").fetchone() is not None
+            run_row = conn.execute('SELECT * FROM run WHERE id = 1').fetchone()
+            assert run_row['project_name'] == 'Test Project' and run_row['reference_name'] == 'tiny_ref' and run_row['project_fingerprint'] != ''
+            assert conn.execute('SELECT COUNT(*) FROM variant_result WHERE run_id = 1').fetchone()[0] > 0
+        finally:
+            conn.close()
+
+        # Reusing existing results DB + PDF export
+        out2 = tmp_path / 'out_pdf'
+        r2 = _invoke_vcf(project_db, sample_vcf, sample_ref_fasta, out2, '--results-db', str(results_db), '--export', 'pdf')
+        assert r2.exit_code == 0, r2.output
+        assert (out2 / f'{sample_vcf.stem}.report.pdf').read_bytes().startswith(b'%PDF')
+
+    def test_vcf_detects_resistance_hit_and_bam_coverage_gaps(
+        self, project_db: Path, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
+    ) -> None:
+        hit_vcf = tmp_path / 'hit.vcf'
+        hit_vcf.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\ntiny_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n')
+        r_hit = _invoke_vcf(project_db, hit_vcf, sample_ref_fasta, tmp_path / 'hit_out')
+        assert r_hit.exit_code == 0, r_hit.output
+        assert '1 total database hits' in r_hit.output
+
+        bam_path = tmp_path / 'query.bam'
+        _write_partial_coverage_bam(bam_path)
+        rdb = tmp_path / 'bam_res.db'
+        r_bam = runner.invoke(app, [
+            'vcf', '--project', str(project_db), '--vcf', str(sample_vcf), '--ref-fasta', str(sample_ref_fasta),
+            '--bam', str(bam_path), '--results-db', str(rdb), '--output', str(tmp_path / 'bam_out'),
+            '--min-af', '0.01', '--min-depth', '10',
         ])
-        assert result.exit_code == 0, result.output
-        assert db_path.exists()
+        assert r_bam.exit_code == 0, r_bam.output
+        conn = sqlite3.connect(rdb)
+        assert conn.execute('SELECT COUNT(*) FROM coverage_gap').fetchone()[0] > 0
+        conn.close()
 
-    def test_init_accepts_extended_rules_columns(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'ref_multi.gb',
-            [
-                {
-                    'id': 'NC_000001.1',
-                    'accession': 'NC_000001',
-                    'organism': 'Human alphaherpesvirus 1',
-                    'taxonomy': ['Viruses', 'Herpesvirales', 'Herpesviridae'],
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
+    def test_vcf_error_cases(
+        self, project_db: Path, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
+    ) -> None:
+        # 1. Non-matching CHROM
+        wrong_vcf = tmp_path / 'wrong.vcf'
+        wrong_vcf.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nother_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n')
+        r1 = _invoke_vcf(project_db, wrong_vcf, sample_ref_fasta, tmp_path / 'e1')
+        assert r1.exit_code != 0 and 'no matching reference FASTA record' in (r1.output + str(r1.exception or ''))
+
+        # 2. Incompatible existing results DB
+        bad_rdb = tmp_path / 'invalid_results.db'
+        conn = sqlite3.connect(bad_rdb)
+        conn.execute('CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+        conn.commit()
+        conn.close()
+        r2 = _invoke_vcf(project_db, sample_vcf, sample_ref_fasta, tmp_path / 'e2', '--results-db', str(bad_rdb))
+        assert r2.exit_code != 0 and 'schema mismatch' in (r2.output + str(r2.exception or '')).lower()
+
+        # 3. Unrelated ref FASTA matches no rule feature
+        bad_fa = tmp_path / 'bad_ref.fasta'
+        bad_fa.write_text('>tiny_ref\nGATTACAGATTACAGATTACAGATTACA\n')
+        r3 = _invoke_vcf(project_db, sample_vcf, bad_fa, tmp_path / 'e3')
+        assert r3.exit_code != 0 and 'no cds matches found' in (r3.output + str(r3.exception or '')).lower()
+
+        # 4. Existing valid results DB accepted
+        valid_rdb = tmp_path / 'valid_results.db'
+        init_results_db(valid_rdb).close()
+        r4 = _invoke_vcf(project_db, sample_vcf, sample_ref_fasta, tmp_path / 'e4', '--results-db', str(valid_rdb))
+        assert r4.exit_code == 0, r4.output
+
+    def test_completion_panel_counts_formula_only_and_complex_multi_hits(self) -> None:
+        # Formula-only hit
+        internal = ResistanceRule(
+            id=1, feature_name='gag', feature_id=1, drug_name='__formula_component__', drug_id=1,
+            reference_identifier='tiny_ref', position=1, reference='K', mutation='E',
+            phenotype='unknown', external_id='mut_a', is_internal_formula_component=True,
         )
+        ann = AnnotatedVariant(
+            variant=VariantCall(chrom='tiny_ref', pos=3, ref='A', alt='G', allele_freq=0.95, depth=500),
+            feature_name='gag', codon_pos=1, ref_codon='AAA', alt_codon='GAA', ref_aa='K', alt_aa='E',
+            consequence='missense', rule_matches=[internal],
+        )
+        rs = ResistanceRuleSet(id=1, drug_name='DrugA', drug_id=1, phenotype='resistant', group_name='formula_1')
+        res1 = make_profiling_result(
+            project_name='Test Project', reference_name='tiny_ref', sample_name='sample01', vcf_name='sample.vcf',
+            reference_length_nt=12, total_variants=1, variants_in_cds=1, resistance_hits=0,
+            annotations=[ann], formula_hits=[FormulaRuleHit(rule_set=rs, matched_variants=[ann])],
+        )
+        c1 = Console(file=StringIO(), force_terminal=False, color_system=None, width=120)
+        _print_completion_panel(c1, 'profile', res1, {'html': Path('/tmp/report.html')})
+        out1 = c1.file.getvalue()
+        assert '0 rule hit' in out1 and '1 formula rule hit' in out1 and '1 total database hits' in out1
 
-        rules_tsv = tmp_path / 'rules.tsv'
-        rules_tsv.write_text(
+        # Complex multi-hit parity with report feature cards: 4 direct + 3 formula = 7 global; gag=5, pol=3
+        def _r(rid: int, feat: str, fid: int, drug: str, did: int, pos: int, ref: str, mut: str, **kw) -> ResistanceRule:
+            return ResistanceRule(id=rid, feature_name=feat, feature_id=fid, drug_name=drug, drug_id=did, reference_identifier='ref', position=pos, reference=ref, mutation=mut, **kw)
+
+        ann_a = AnnotatedVariant(VariantCall('ref', 3, 'A', 'G', 0.95, 500), 'gag', 1, 'AAA', 'GAA', 'K', 'E', 'missense', rule_matches=[
+            _r(1, 'gag', 1, 'DrugA', 1, 1, 'K', 'E', phenotype='resistant'),
+            _r(2, 'gag', 1, 'DrugB', 2, 1, 'K', 'E', phenotype='resistant'),
+        ])
+        ann_b = AnnotatedVariant(VariantCall('ref', 6, 'C', 'T', 0.90, 450), 'gag', 2, 'GCT', 'GTT', 'A', 'V', 'missense', rule_matches=[
+            _r(3, 'gag', 1, 'DrugA', 1, 2, 'A', 'V', phenotype='resistant'),
+        ])
+        ann_c = AnnotatedVariant(VariantCall('ref', 9, 'G', 'A', 0.85, 420), 'pol', 3, 'GAT', 'AAT', 'D', 'N', 'missense', rule_matches=[
+            _r(4, 'pol', 2, 'DrugC', 3, 3, 'D', 'N', phenotype='resistant'),
+        ])
+        ann_d = AnnotatedVariant(VariantCall('ref', 12, 'T', 'C', 0.80, 400), 'pol', 4, 'CCT', 'TCT', 'P', 'S', 'missense', rule_matches=[
+            _r(5, 'gag', 1, '__formula_component__', 999, 4, 'P', 'S', phenotype='unknown', external_id='mut_formula', is_internal_formula_component=True),
+        ])
+        f_hits = [
+            FormulaRuleHit(ResistanceRuleSet(101, 'FormulaDrugX', 11, 'resistant', group_name='fx'), [ann_a, ann_b]),
+            FormulaRuleHit(ResistanceRuleSet(102, 'FormulaDrugY', 12, 'resistant', group_name='fy'), [ann_b, ann_c]),
+            FormulaRuleHit(ResistanceRuleSet(103, 'FormulaDrugZ', 13, 'resistant', group_name='fz'), [ann_d]),
+        ]
+        res2 = make_profiling_result(
+            project_name='Test Project', reference_name='ref', sample_name='sample01', vcf_name='sample.vcf',
+            reference_length_nt=100, total_variants=4, variants_in_cds=3, resistance_hits=3,
+            annotations=[ann_a, ann_b, ann_c, ann_d], formula_hits=f_hits,
+        )
+        c2 = Console(file=StringIO(), force_terminal=False, color_system=None, width=120)
+        _print_completion_panel(c2, 'profile', res2, {'html': Path('/tmp/report.html')})
+        out2 = c2.file.getvalue()
+        assert '4 rule hit' in out2 and '3 formula rule hit' in out2 and '7 total database hits' in out2
+        cards = {c['name']: c for c in build_report_context(res2, similarity_high=1, similarity_moderate=0)['sequence_features']['cards']}
+        assert cards['gag']['database_hits'] == 5 and cards['pol']['database_hits'] == 3
+
+
+# ── `respro init`, `respro add`, and removed `export` ────────────────────────
+
+class TestInitAddAndExportCli:
+    def test_init_extended_columns_multiple_genbanks_and_mutation_normalization(self, tmp_path: Path) -> None:
+        gb1 = _simple_gb(tmp_path, 'ref_a.gb', rec_id='NC_000001.1', acc='NC_000001', feat='gag', extra={
+            'organism': 'Human alphaherpesvirus 1', 'taxonomy': ['Viruses', 'Herpesvirales', 'Herpesviridae'],
+        })
+        gb2 = _simple_gb(tmp_path, 'ref_b.gb', rec_id='refB.1', acc='refB', feat='pol')
+        rules = tmp_path / 'rules.tsv'
+        rules.write_text(
             'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\tic50\tpublication\tsource\n'
             'NC_000001\tgag\t2\tK\tE\tDrugY\tresistant\t>10x\tPMID:12345\therpesdrg-db\n'
+            'NC_000001\tgag\t2\tK\tK2STOP\tDrugStop\tresistant\t\t\t\n'
+            'NC_000001\tgag\t2\tK\tK2frameshift\tDrugFs\tresistant\t\t\t\n'
+            'NC_000001\tgag\t2\tK\tK2delQ\tDrugDel\tresistant\t\t\t\n'
+            'refB\tpol\t2\tK\tE\tDrugB\tresistant\t\t\t\n'
         )
-
-        db_path = tmp_path / 'project_extended.db'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'init',
-            '--name', 'CLI Test Extended',
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_tsv),
-            '--output', str(db_path),
+        db = tmp_path / 'project.db'
+        res = runner.invoke(app, [
+            'init', '--name', 'CLI Test', '--genbank', str(gb1), '--genbank', str(gb2),
+            '--rules', str(rules), '--output', str(db), '--no-additional-info',
         ])
-        assert result.exit_code == 0, result.output
+        assert res.exit_code == 0, res.output
 
-        conn = sqlite3.connect(db_path)
+        conn = sqlite3.connect(db)
         conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            'SELECT rr.reference_identifier, rr.ic50, d.name AS drug_name, '
-            'r.organism, r.taxonomy '
-            'FROM resistance_rule rr '
-            'JOIN drug d ON d.id = rr.drug_id '
-            'JOIN feature g ON g.id = rr.feature_id '
-            'JOIN reference r ON r.id = g.reference_id '
-            'LIMIT 1'
-        ).fetchone()
-        pub_row = conn.execute(
-            'SELECT p.pubmed_id, p.raw_input FROM publication p '
-            'JOIN rule_publication rp ON rp.publication_id = p.id LIMIT 1'
-        ).fetchone()
-        conn.close()
+        try:
+            assert conn.execute('SELECT COUNT(*) FROM reference').fetchone()[0] == 2
+            assert {r['name'] for r in conn.execute('SELECT name FROM feature')} == {'gag', 'pol'}
+            r_y = conn.execute(
+                "SELECT rr.reference_identifier, rr.ic50, r.organism, r.taxonomy FROM resistance_rule rr "
+                "JOIN drug d ON d.id = rr.drug_id JOIN feature g ON g.id = rr.feature_id "
+                "JOIN reference r ON r.id = g.reference_id WHERE d.name = 'drugy'"
+            ).fetchone()
+            assert (r_y['reference_identifier'], r_y['ic50'], r_y['organism'], r_y['taxonomy']) == (
+                'NC_000001', '10', 'Human alphaherpesvirus 1', 'Viruses; Herpesvirales; Herpesviridae',
+            )
+            pub = conn.execute('SELECT p.pubmed_id, p.raw_input FROM publication p JOIN rule_publication rp ON rp.publication_id = p.id').fetchone()
+            assert (pub['pubmed_id'], pub['raw_input']) == ('12345', 'PMID:12345')
+            muts = {r['d']: r['mutation'] for r in conn.execute('SELECT d.name AS d, rr.mutation FROM resistance_rule rr JOIN drug d ON d.id = rr.drug_id')}
+            assert {k: muts[k] for k in ('drugdel', 'drugfs', 'drugstop')} == {'drugdel': 'K', 'drugfs': 'KfsX', 'drugstop': '*'}
+        finally:
+            conn.close()
 
-        assert row is not None
-        assert row['reference_identifier'] == 'NC_000001'
-        assert row['ic50'] == '10'
-        assert row['drug_name'] == 'drugy'
-        assert row['organism'] == 'Human alphaherpesvirus 1'
-        assert row['taxonomy'] == 'Viruses; Herpesvirales; Herpesviridae'
-        assert pub_row is not None
-        assert pub_row['pubmed_id'] == '12345'
-        assert pub_row['raw_input'] == 'PMID:12345'
+    def test_init_missing_feature_warns_and_ambiguous_multirecord_fails(self, tmp_path: Path) -> None:
+        gb_single = _simple_gb(tmp_path, 's.gb')
+        r_miss = tmp_path / 'miss.tsv'
+        r_miss.write_text('reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\nREF1\tpol\t2\tK\tE\tDrugX\n')
+        res = runner.invoke(app, ['init', '--name', 'M', '--genbank', str(gb_single), '--rules', str(r_miss), '--output', str(tmp_path / 'm.db')])
+        assert res.exit_code == 0 and (tmp_path / 'm.db').exists()
 
-    def test_init_accepts_multiple_genbank_files(self, tmp_path: Path):
-        genbank_path_a = write_genbank(
-            tmp_path / 'ref_a.gb',
-            [
-                {
-                    'id': 'refA.1',
-                    'accession': 'refA',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
-        genbank_path_b = write_genbank(
-            tmp_path / 'ref_b.gb',
-            [
-                {
-                    'id': 'refB.1',
-                    'accession': 'refB',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'pol', 'protein': 'Pol', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
-
-        rules_tsv = tmp_path / 'rules_multi_input.tsv'
-        rules_tsv.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\n'
-            'refA\tgag\t2\tK\tE\tDrugA\tresistant\n'
-            'refB\tpol\t2\tK\tE\tDrugB\tresistant\n'
-        )
-
-        db_path = tmp_path / 'project_multi_input.db'
-        result = CliRunner().invoke(app, [
-            'init',
-            '--name', 'CLI Multiple GenBank Test',
-            '--genbank', str(genbank_path_a),
-            '--genbank', str(genbank_path_b),
-            '--rules', str(rules_tsv),
-            '--output', str(db_path),
-            '--no-additional-info',
+        gb_amb = write_genbank(tmp_path / 'amb.gb', [
+            {'id': 'refA.1', 'accession': 'refA', 'sequence': _SHORT_SEQ, 'features': [{'feature': 'gag', 'protein': 'GagA', 'start': 1, 'end': 30, 'strand': '+'}]},
+            {'id': 'refB.1', 'accession': 'refB', 'sequence': _SHORT_SEQ, 'features': [{'feature': 'gag', 'protein': 'GagB', 'start': 1, 'end': 30, 'strand': '+'}]},
         ])
-        assert result.exit_code == 0, result.output
+        r_amb = tmp_path / 'amb.tsv'
+        r_amb.write_text('feature\tposition\treference\tmutation\tantiviral\ngag\t2\tK\tE\tDrugX\n')
+        res2 = runner.invoke(app, ['init', '--name', 'A', '--genbank', str(gb_amb), '--rules', str(r_amb), '--output', str(tmp_path / 'a.db'), '--no-additional-info'])
+        assert res2.exit_code != 0 and 'missing required field reference_identifier' in (res2.output + str(res2.exception or ''))
 
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        reference_count = conn.execute('SELECT COUNT(*) AS n FROM reference').fetchone()['n']
-        feature_names = {
-            row['name'] for row in conn.execute('SELECT name FROM feature').fetchall()
-        }
-        drug_names = {
-            row['name'] for row in conn.execute('SELECT name FROM drug').fetchall()
-        }
-        conn.close()
+    def test_add_uses_existing_annotations_skips_duplicates_and_validates_db(self, tmp_path: Path) -> None:
+        gb = _simple_gb(tmp_path, 'append.gb')
+        r0 = tmp_path / 'r0.tsv'
+        r0.write_text('reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\tic50\nref1\tgag\t2\tK\tE\tDrugX\tresistant\t2x\n')
+        db = tmp_path / 'append.db'
+        assert runner.invoke(app, ['init', '--name', 'App', '--genbank', str(gb), '--rules', str(r0), '--output', str(db), '--no-additional-info']).exit_code == 0
 
-        assert reference_count == 2
-        assert feature_names == {'gag', 'pol'}
-        assert drug_names == {'druga', 'drugb'}
-
-    def test_init_normalizes_flexible_mutation_inputs(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'ref_norm.gb',
-            [
-                {
-                    'id': 'NC_000001.1',
-                    'accession': 'NC_000001',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
-
-        rules_tsv = tmp_path / 'rules_norm.tsv'
-        rules_tsv.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\n'
-            'NC_000001\tgag\t2\tK\tK2STOP\tDrugStop\tresistant\n'
-            'NC_000001\tgag\t2\tK\tK2frameshift\tDrugFs\tresistant\n'
-            'NC_000001\tgag\t2\tK\tK2delQ\tDrugDel\tresistant\n'
-        )
-
-        db_path = tmp_path / 'project_norm.db'
-        result = CliRunner().invoke(app, [
-            'init',
-            '--name', 'Mutation Normalization Test',
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_tsv),
-            '--output', str(db_path),
-            '--no-additional-info',
-        ])
-        assert result.exit_code == 0, result.output
-
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            'SELECT d.name AS drug_name, rr.mutation '
-            'FROM resistance_rule rr JOIN drug d ON d.id = rr.drug_id '
-            'ORDER BY d.name'
-        ).fetchall()
-        conn.close()
-
-        observed = {row['drug_name']: row['mutation'] for row in rows}
-        assert observed == {
-            'drugdel': 'K',
-            'drugfs': 'KfsX',
-            'drugstop': '*',
-        }
-
-    def test_init_add_uses_existing_annotations_and_skips_semantic_duplicates(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'append_ref.gb',
-            [
-                {
-                    'id': 'ref1',
-                    'accession': 'REF1',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
-
-        rules_initial = tmp_path / 'rules_initial.tsv'
-        rules_initial.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\tic50\n'
-            'ref1\tgag\t2\tK\tE\tDrugX\tresistant\t2x\n'
-        )
-
-        db_path = tmp_path / 'append.db'
-        runner = CliRunner()
-        init_result = runner.invoke(app, [
-            'init',
-            '--name', 'Append Test',
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_initial),
-            '--output', str(db_path),
-            '--no-additional-info',
-        ])
-        assert init_result.exit_code == 0, init_result.output
-
-        rules_append = tmp_path / 'rules_append.tsv'
-        rules_append.write_text(
+        r_add = tmp_path / 'r_add.tsv'
+        r_add.write_text(
             'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\tphenotype\tic50\n'
             'ref1\tgag\t2\tK\tE\tdRuGx\tresistant\t999x\n'
             'ref1\tgag\t3\tA\tV\tDRUGX\tresistant\t5x\n'
         )
+        res = runner.invoke(app, ['add', '--project', str(db), '--rules', str(r_add), '--no-additional-info'])
+        assert res.exit_code == 0 and 'duplicate rule(s) skipped' in ' '.join(res.output.split())
 
-        append_result = runner.invoke(app, [
-            'add',
-            '--project', str(db_path),
-            '--rules', str(rules_append),
-            '--no-additional-info',
-        ])
-        assert append_result.exit_code == 0, append_result.output
-        # Rich may wrap the log line in non-TTY mode; collapse whitespace before checking.
-        assert 'duplicate rule(s) skipped' in ' '.join(append_result.output.split())
-
-        conn = sqlite3.connect(db_path)
+        conn = sqlite3.connect(db)
         conn.row_factory = sqlite3.Row
-        rules = conn.execute(
-            'SELECT rr.position, rr.mutation, rr.ic50, d.name AS drug_name '
-            'FROM resistance_rule rr JOIN drug d ON d.id = rr.drug_id '
-            'ORDER BY rr.position'
-        ).fetchall()
+        rows = conn.execute('SELECT rr.position, rr.mutation, rr.ic50, d.name AS d FROM resistance_rule rr JOIN drug d ON d.id = rr.drug_id ORDER BY rr.position').fetchall()
         conn.close()
+        assert [(r['position'], r['mutation'], r['ic50'], r['d']) for r in rows] == [(1, 'E', '2', 'drugx'), (2, 'V', '5', 'drugx')]
 
-        assert len(rules) == 2
-        assert rules[0]['position'] == 1
-        assert rules[0]['mutation'] == 'E'
-        # Existing duplicate rule is kept; incoming ic50 must not overwrite it.
-        assert rules[0]['ic50'] == '2'
-        assert rules[0]['drug_name'] == 'drugx'
-        assert rules[1]['position'] == 2
-        assert rules[1]['mutation'] == 'V'
+        # Error cases: missing DB, incompatible schema, empty annotations
+        r_missing = runner.invoke(app, ['add', '--project', str(tmp_path / 'missing.db'), '--genbank', str(gb), '--rules', str(r0), '--no-additional-info'])
+        assert r_missing.exit_code != 0 and 'does not exist' in r_missing.output
 
-    def test_init_add_requires_existing_database(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'append_missing.gb',
-            [
-                {
-                    'id': 'ref1',
-                    'accession': 'REF1',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
-        rules_tsv = tmp_path / 'rules.tsv'
-        rules_tsv.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\n'
-            'ref1\tgag\t2\tK\tE\tDrugX\n'
-        )
+        broken = tmp_path / 'broken.db'
+        bconn = sqlite3.connect(str(broken))
+        bconn.execute('CREATE TABLE project (id INTEGER PRIMARY KEY, name TEXT)')
+        bconn.commit()
+        bconn.close()
+        r_broken = runner.invoke(app, ['add', '--project', str(broken), '--rules', str(r0), '--no-additional-info'])
+        assert r_broken.exit_code != 0 and 'schema mismatch' in (r_broken.output + str(r_broken.exception or '')).lower()
 
-        result = CliRunner().invoke(app, [
-            'add',
-            '--project', str(tmp_path / 'missing.db'),
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_tsv),
-            '--no-additional-info',
-        ])
-        assert result.exit_code != 0
-        assert 'does not exist' in result.output
+        empty = tmp_path / 'empty.db'
+        econn = create_schema(empty)
+        econn.execute('INSERT INTO project (name, schema_version) VALUES (?, ?)', ('Empty', 9))
+        econn.commit()
+        econn.close()
+        r_empty = runner.invoke(app, ['add', '--project', str(empty), '--rules', str(r0), '--no-additional-info'])
+        assert r_empty.exit_code != 0 and 'no stored references/features' in (r_empty.output + str(r_empty.exception or '')).lower()
 
-    def test_init_add_rejects_incompatible_existing_database(self, tmp_path: Path):
-        db_path = tmp_path / 'broken_existing.db'
-        conn = sqlite3.connect(str(db_path))
-        conn.execute('CREATE TABLE project (id INTEGER PRIMARY KEY, name TEXT)')
-        conn.commit()
-        conn.close()
-
-        rules_tsv = tmp_path / 'rules.tsv'
-        rules_tsv.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\n'
-            'REF1\tgag\t2\tK\tE\tDrugX\n'
-        )
-
-        result = CliRunner().invoke(app, [
-            'add',
-            '--project', str(db_path),
-            '--rules', str(rules_tsv),
-            '--no-additional-info',
-        ])
-
-        assert result.exit_code != 0
-        assert 'schema mismatch' in (result.output + str(result.exception or '')).lower()
-
-    def test_init_add_requires_stored_annotations_when_no_genbank_is_given(self, tmp_path: Path):
-        db_path = tmp_path / 'empty_project.db'
-        conn = create_schema(db_path)
-        conn.execute(
-            'INSERT INTO project (name, schema_version) VALUES (?, ?)',
-            ('Broken Project', 9),
-        )
-        conn.commit()
-        conn.close()
-
-        rules_tsv = tmp_path / 'rules.tsv'
-        rules_tsv.write_text(
-            'feature\tposition\treference\tmutation\tantiviral\n'
-            'gag\t2\tK\tE\tDrugX\n'
-        )
-
-        result = CliRunner().invoke(app, [
-            'add',
-            '--project', str(db_path),
-            '--rules', str(rules_tsv),
-            '--no-additional-info',
-        ])
-
-        assert result.exit_code != 0
-        assert 'no stored references/features' in (result.output + str(result.exception or '')).lower()
-
-    def test_init_warns_on_rule_feature_missing_in_genbank(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'missing_feature.gb',
-            [
-                {
-                    'id': 'ref1',
-                    'accession': 'REF1',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                }
-            ],
-        )
-        rules_tsv = tmp_path / 'rules_missing.tsv'
-        rules_tsv.write_text(
-            'reference_identifier\tfeature\tposition\treference\tmutation\tantiviral\n'
-            'REF1\tpol\t2\tK\tE\tDrugX\n'
-        )
-
-        result = CliRunner().invoke(app, [
-            'init',
-            '--name', 'Missing Feature Test',
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_tsv),
-            '--output', str(tmp_path / 'missing.db'),
-        ])
-
-        assert result.exit_code == 0, result.output
-        assert 'skipped' in result.output.lower() or (tmp_path / 'missing.db').exists()
-
-    def test_init_requires_reference_identifier_for_ambiguous_multirecord_feature(self, tmp_path: Path):
-        genbank_path = write_genbank(
-            tmp_path / 'ambiguous.gb',
-            [
-                {
-                    'id': 'refA.1',
-                    'accession': 'refA',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'GagA', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                },
-                {
-                    'id': 'refB.1',
-                    'accession': 'refB',
-                    'sequence': 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC',
-                    'features': [
-                        {'feature': 'gag', 'protein': 'GagB', 'start': 1, 'end': 30, 'strand': '+'},
-                    ],
-                },
-            ],
-        )
-        rules_tsv = tmp_path / 'rules_ambiguous.tsv'
-        rules_tsv.write_text(
-            'feature\tposition\treference\tmutation\tantiviral\n'
-            'gag\t2\tK\tE\tDrugX\n'
-        )
-
-        result = CliRunner().invoke(app, [
-            'init',
-            '--name', 'Ambiguous Ref Test',
-            '--genbank', str(genbank_path),
-            '--rules', str(rules_tsv),
-            '--output', str(tmp_path / 'ambiguous.db'),
-        ])
-
-        assert result.exit_code != 0
-        assert 'missing required field reference_identifier' in (result.output + str(result.exception or ''))
-
-
-    def test_profile_with_results_db_populates_run_and_variants(
-        self,
-        project_db: Path,
-        sample_vcf: Path,
-        sample_ref_fasta: Path,
-        tmp_path: Path,
-    ):
-        """After profiling with --results-db, a run row and variant rows must be stored."""
-        results_db = tmp_path / 'populated.db'
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(project_db),
-            '--vcf', str(sample_vcf),
-            '--ref-fasta', str(sample_ref_fasta),
-            '--results-db', str(results_db),
-            '--output', str(tmp_path / 'out'),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-        assert result.exit_code == 0, result.output
-
-        conn = sqlite3.connect(results_db)
-        conn.row_factory = sqlite3.Row
-        run_row = conn.execute('SELECT * FROM run WHERE id = 1').fetchone()
-        variant_count = conn.execute('SELECT COUNT(*) FROM variant_result WHERE run_id = 1').fetchone()[0]
-        conn.close()
-
-        assert run_row is not None
-        assert run_row['project_name'] == 'Test Project'
-        assert run_row['reference_name'] == 'tiny_ref'
-        assert run_row['project_fingerprint'] != ''
-        assert variant_count > 0
-
-
-class TestExportCli:
-    """The ``export`` command has been removed; these tests verify it no longer exists."""
-
-    def test_export_command_no_longer_exists(self, project_db: Path, tmp_path: Path):
-        result = CliRunner().invoke(app, [
-            'export',
-            '--project', str(project_db),
-            '--output', str(tmp_path / 'bundle.zip'),
-        ])
-        assert result.exit_code != 0
-
+    def test_removed_export_command_fails(self, project_db: Path, tmp_path: Path) -> None:
+        assert runner.invoke(app, ['export', '--project', str(project_db), '--output', str(tmp_path / 'b.zip')]).exit_code != 0

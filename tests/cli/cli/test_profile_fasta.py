@@ -1,7 +1,4 @@
-"""
-Tests for FASTA-based profiling — coordinate remapping, FASTA consensus profiling,
-and end-to-end CLI workflow.
-"""
+"""Tests for FASTA-based profiling: coordinate remapping, consensus profiling, mappy gap penalties, and CLI."""
 
 from __future__ import annotations
 
@@ -23,1645 +20,406 @@ from respro.core.fasta_to_vcf import (
     _variants_from_alignment,
     fasta_to_vcf,
 )
-from respro.core.fasta_to_vcf import (
-    make_coding_variant as _make_variant_from_coding_nt,
-)
-from respro.core.query import (
-    resolve_fasta_query,
-)
+from respro.core.fasta_to_vcf import make_coding_variant as _make_variant_from_coding_nt
+from respro.core.query import resolve_fasta_query
 from respro.core.vcf_to_reference.main import map_vcf_to_matches as reconcile_variants_for_matches
 from respro.db.cache import load_cached_mappings, sequence_checksum, store_mappings
 from respro.db.models import FeatureMatch, FeatureRecord, FeatureSegment, VariantCall
-from respro.db.schema import create_schema, open_project_db
+from respro.db.schema import open_project_db
 from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ
 from tests.helpers.cli import strip_ansi
+from tests.helpers.db_factory import build_project_db
 
-# ──────────────────────────────────────────────────────────────────────
-# Fixtures
-# ──────────────────────────────────────────────────────────────────────
+runner = CliRunner()
+_SIMPLE_CDS = 'ATGAAAGCTTAA'
+_REF_A_SEQ = ('ATGAAAGCTTTTGGCCCCAAATTTGGGCCC' * 20)[:600]
+_REF_B_SEQ = ('CCCCGGGAAATTTCCCGGGAAATTTCCCGG' * 20)[:600]
+
+
+# ── Shared fixtures & helpers ─────────────────────────────────────────────────
 
 @pytest.fixture()
 def fasta_db(tmp_path: Path) -> Path:
-    """Project DB with the tiny reference and a K2E resistance rule."""
-    db_path = tmp_path / 'fasta_project.db'
-    conn = create_schema(db_path)
-    conn.execute(
-        'INSERT INTO project (name, schema_version) VALUES (?, ?)',
-        ('FASTA Test', 15),
+    return build_project_db(
+        tmp_path / 'fasta_project.db', name='FASTA Test',
+        references=[{'name': TINY_REF_NAME, 'length': len(TINY_REF_SEQ), 'features': [{'name': 'gag', 'protein': 'Gag', 'start': 0, 'end': 87, 'nt_sequence': TINY_REF_SEQ}]}],
+        rules=[{'feature': 'gag', 'drug': 'TestDrug', 'position': 1, 'reference': 'K', 'mutation': 'E', 'phenotype': 'resistant'}],
+        mark_has_rules=True,
     )
-    conn.execute(
-        'INSERT INTO reference (project_id, name, length) VALUES (?, ?, ?)',
-        (1, TINY_REF_NAME, len(TINY_REF_SEQ)),
-    )
-    conn.execute(
-        'INSERT INTO feature (reference_id, name, protein, start, end, strand, '
-        'nt_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        (1, 'gag', 'Gag', 0, 87, '+', TINY_REF_SEQ),
-    )
-    conn.execute(
-        'INSERT INTO drug (project_id, name) VALUES (?, ?)',
-        (1, 'TestDrug'),
-    )
-    # Rule: 0-based codon 1 = K, mutation E → resistant
-    conn.execute(
-        'INSERT INTO resistance_rule '
-        '(feature_id, drug_id, position, reference, mutation, phenotype) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
-        (1, 1, 1, 'K', 'E', 'resistant'),
-    )
-    conn.execute('UPDATE feature SET has_rules = 1 WHERE id = 1')
-    conn.commit()
-    conn.close()
-    return db_path
+
 
 @pytest.fixture()
 def fasta_db_multi_reference(tmp_path: Path) -> Path:
-    """Project DB with two references where only refB should match the FASTA."""
-    db_path = tmp_path / 'fasta_project_multi.db'
-    conn = create_schema(db_path)
-    conn.execute(
-        'INSERT INTO project (name, schema_version) VALUES (?, ?)',
-        ('FASTA Test Multi', 15),
-    )
-    ref_a_seq = ('ATGAAAGCTTTTGGCCCCAAATTTGGGCCC' * 20)[:600]
-    ref_b_seq = ('CCCCGGGAAATTTCCCGGGAAATTTCCCGG' * 20)[:600]
-    conn.execute(
-        'INSERT INTO reference (project_id, name, length, organism) VALUES (?, ?, ?, ?)',
-        (1, 'refA', len(ref_a_seq), 'Organism A'),
-    )
-    conn.execute(
-        'INSERT INTO reference (project_id, name, length, organism) VALUES (?, ?, ?, ?)',
-        (1, 'refB', len(ref_b_seq), 'Organism B'),
-    )
-    conn.execute(
-        'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?)',
-        (1, 'gagA', 'GagA', 0, len(ref_a_seq), '+', ref_a_seq),
-    )
-    conn.execute(
-        'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?)',
-        (2, 'gagB', 'GagB', 0, len(ref_b_seq), '+', ref_b_seq),
-    )
-    conn.execute('INSERT INTO drug (project_id, name) VALUES (?, ?)', (1, 'testdrug'))
-    conn.execute(
-        'INSERT INTO resistance_rule '
-        '(feature_id, drug_id, position, reference, mutation, phenotype) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
-        (1, 1, 1, 'K', 'E', 'resistant'),
-    )
-    conn.execute(
-        'INSERT INTO resistance_rule '
-        '(feature_id, drug_id, position, reference, mutation, phenotype) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
-        (2, 1, 1, 'P', 'A', 'resistant'),
-    )
-    conn.execute('UPDATE feature SET has_rules = 1 WHERE id IN (1, 2)')
-    conn.commit()
-    conn.close()
-    return db_path
-
-@pytest.fixture()
-def feature_fwd() -> FeatureRecord:
-    """Forward-strand feature spanning the tiny reference."""
-    return FeatureRecord(
-        id=1, reference_id=1, name='gag', protein='Gag',
-        start=0, end=87, strand='+', codon_start=0,
-        nt_sequence=TINY_REF_SEQ,
+    return build_project_db(
+        tmp_path / 'fasta_project_multi.db', name='FASTA Test Multi',
+        references=[
+            {'name': 'refA', 'length': len(_REF_A_SEQ), 'organism': 'Organism A', 'features': [{'name': 'gagA', 'protein': 'GagA', 'start': 0, 'end': len(_REF_A_SEQ), 'nt_sequence': _REF_A_SEQ}]},
+            {'name': 'refB', 'length': len(_REF_B_SEQ), 'organism': 'Organism B', 'features': [{'name': 'gagB', 'protein': 'GagB', 'start': 0, 'end': len(_REF_B_SEQ), 'nt_sequence': _REF_B_SEQ}]},
+        ],
+        rules=[
+            {'feature': 'gagA', 'drug': 'testdrug', 'position': 1, 'reference': 'K', 'mutation': 'E', 'phenotype': 'resistant'},
+            {'feature': 'gagB', 'drug': 'testdrug', 'position': 1, 'reference': 'P', 'mutation': 'A', 'phenotype': 'resistant'},
+        ],
+        mark_has_rules=True,
     )
 
-def _split_feature(*, strand: str) -> FeatureRecord:
-    """Build a two-segment CDS with a non-coding envelope gap (coding 5'->3' order)."""
-    segments = (
-        (
-            FeatureSegment(segment_index=0, start=0, end=6),
-            FeatureSegment(segment_index=1, start=12, end=18),
-        )
-        if strand == '+'
-        else (
-            FeatureSegment(segment_index=0, start=12, end=18),
-            FeatureSegment(segment_index=1, start=0, end=6),
-        )
-    )
-    return FeatureRecord(
-        id=99,
-        reference_id=1,
-        name=f'split_{strand}',
-        protein='Split',
-        start=0,
-        end=18,
-        strand=strand,
-        codon_start=0,
-        nt_sequence='ATGAAAGGGTCC',
-        segments=segments,
-    )
-
-# ──────────────────────────────────────────────────────────────────────
-# Unit tests: coordinate mapping helpers
-# ──────────────────────────────────────────────────────────────────────
-
-class TestBuildQueryToCdsMap:
-    def test_forward_perfect_match(self) -> None:
-        """30M at query_start=10 maps query 10–39 to CDS 0–29."""
-        q2c = _build_query_to_cds_map('30M', 10, 40, '+', 100)
-        assert q2c[10] == 0
-        assert q2c[39] == 29
-        assert 9 not in q2c
-        assert 40 not in q2c
-
-    def test_forward_with_insertion(self) -> None:
-        """5M3I5M: CDS 10 bases, query 13; insertion positions excluded."""
-        q2c = _build_query_to_cds_map('5M3I5M', 0, 13, '+', 20)
-        assert q2c[0] == 0
-        assert q2c[4] == 4
-        # After 3-base insertion, CDS pos 5 maps to query pos 8
-        assert q2c[8] == 5
-        # Insertion positions should NOT appear in the map
-        assert 5 not in q2c
-        assert 6 not in q2c
-        assert 7 not in q2c
-
-    def test_forward_with_deletion(self) -> None:
-        """5M2D5M: CDS 12 bases, query 10; deletion positions excluded."""
-        q2c = _build_query_to_cds_map('5M2D5M', 0, 10, '+', 20)
-        assert q2c[0] == 0
-        assert q2c[4] == 4
-        # CDS positions 5–6 are deletions (no query position)
-        assert q2c[5] == 7
-        assert q2c[9] == 11
-
-    def test_reverse_strand(self) -> None:
-        """10M on '-' strand; forward start=80, end=90, query_len=100."""
-        q2c = _build_query_to_cds_map('10M', 80, 90, '-', 100)
-        # CDS pos 0 → RC pos 10 → fwd pos 99-10 = 89
-        assert q2c[89] == 0
-        # CDS pos 9 → RC pos 19 → fwd pos 99-19 = 80
-        assert q2c[80] == 9
-
-class TestCdsToGenomicPosition:
-    def test_forward_strand(self) -> None:
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='g', protein='',
-            start=10, end=40, strand='+', codon_start=0,
-        )
-        assert feature.cds_to_genomic_position(0) == 10
-        assert feature.cds_to_genomic_position(29) == 39
-
-    def test_reverse_strand(self) -> None:
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='g', protein='',
-            start=10, end=40, strand='-', codon_start=0,
-        )
-        assert feature.cds_to_genomic_position(0) == 39
-        assert feature.cds_to_genomic_position(29) == 10
-
-    def test_roundtrip(self) -> None:
-        """cds_to_genomic_position and genomic_to_cds_position should be inverses."""
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='g', protein='',
-            start=5, end=35, strand='+', codon_start=0,
-        )
-        for cds in range(30):
-            genomic = feature.cds_to_genomic_position(cds)
-            assert feature.genomic_to_cds_position(genomic) == cds
-
-    def test_roundtrip_reverse_strand(self) -> None:
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='g', protein='',
-            start=5, end=35, strand='-', codon_start=0,
-        )
-        for cds in range(30):
-            genomic = feature.cds_to_genomic_position(cds)
-            assert feature.genomic_to_cds_position(genomic) == cds
-
-    def test_split_feature_roundtrip_forward_strand(self) -> None:
-        feature = _split_feature(strand='+')
-
-        assert feature.contains(0)
-        assert feature.contains(12)
-        assert not feature.contains(6)
-        assert feature.genomic_to_cds_position(0) == 0
-        assert feature.genomic_to_cds_position(5) == 5
-        assert feature.genomic_to_cds_position(12) == 6
-        assert feature.genomic_to_cds_position(17) == 11
-        assert feature.genomic_to_cds_position(6) is None
-        assert feature.cds_to_genomic_position(0) == 0
-        assert feature.cds_to_genomic_position(5) == 5
-        assert feature.cds_to_genomic_position(6) == 12
-        assert feature.cds_to_genomic_position(11) == 17
-
-    def test_split_feature_roundtrip_reverse_strand(self) -> None:
-        feature = _split_feature(strand='-')
-
-        assert feature.contains(0)
-        assert feature.contains(17)
-        assert not feature.contains(6)
-        assert feature.genomic_to_cds_position(17) == 0
-        assert feature.genomic_to_cds_position(12) == 5
-        assert feature.genomic_to_cds_position(5) == 6
-        assert feature.genomic_to_cds_position(0) == 11
-        assert feature.genomic_to_cds_position(6) is None
-        assert feature.cds_to_genomic_position(0) == 17
-        assert feature.cds_to_genomic_position(5) == 12
-        assert feature.cds_to_genomic_position(6) == 5
-        assert feature.cds_to_genomic_position(11) == 0
-
-class TestSplitFeatureFastaProjection:
-    def test_synthetic_variant_projection_uses_segment_coordinates(self) -> None:
-        feature = _split_feature(strand='+')
-
-        nt_variant = _make_variant_from_coding_nt(feature, 7, 'G', 'A')
-
-        assert nt_variant.pos == 13
-
-# ──────────────────────────────────────────────────────────────────────
-# Unit tests: remap_variants
-# ──────────────────────────────────────────────────────────────────────
-
-class TestRemapVariants:
-    """VCF calls reconciled against the internal reference (formerly the
-    event-level remap; the same coordinate expectations hold under the
-    reconciler)."""
-
-    def test_exact_match_remaps_position(self, feature_fwd: FeatureRecord) -> None:
-        """Variant at flanked query pos 8 remaps to internal pos 3."""
-        query = 'NNNNN' + TINY_REF_SEQ + 'NNNNN'
-        matches = match_query_to_features(query, [feature_fwd])
-        assert len(matches) == 1
-
-        # Query 0-based pos 8 -> CDS pos 3 -> genomic 0-based pos 3
-        variants = [
-            VariantCall(
-                chrom='user_ref', pos=8, ref='A', alt='G',
-                allele_freq=0.9, depth=100,
-            ),
-        ]
-        remapped, warnings = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(warnings) == 0
-        assert len(remapped) == 1
-        assert remapped[0].pos == 3
-        assert remapped[0].ref == 'A'
-        assert remapped[0].alt == 'G'
-
-    def test_variant_outside_cds_excluded(self, feature_fwd: FeatureRecord) -> None:
-        """Variant in the flanking region is skipped with a warning (the
-        reconciler reports unmapped spans instead of silently dropping them)."""
-        query = 'NNNNN' + TINY_REF_SEQ + 'NNNNN'
-        matches = match_query_to_features(query, [feature_fwd])
-
-        variants = [
-            VariantCall(
-                chrom='user_ref', pos=1, ref='N', alt='A',
-                allele_freq=0.5, depth=50,
-            ),
-        ]
-        remapped, warnings = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(remapped) == 0
-        assert len(warnings) == 1
-
-    def test_ref_base_mismatch_warns(self, feature_fwd: FeatureRecord) -> None:
-        """VCF REF disagreeing with the supplied FASTA should produce a warning."""
-        query = TINY_REF_SEQ
-        matches = match_query_to_features(query, [feature_fwd])
-
-        # Position 0 in TINY_REF_SEQ is 'A', but VCF says REF='T'
-        variants = [
-            VariantCall(
-                chrom='user_ref', pos=0, ref='T', alt='G',
-                allele_freq=0.5, depth=50,
-            ),
-        ]
-        remapped, warnings = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(remapped) == 0
-        assert len(warnings) == 1
-        assert 'VCF REF' in warnings[0]
-
-    def test_multiple_variants_some_inside_some_outside(
-        self, feature_fwd: FeatureRecord,
-    ) -> None:
-        """Mixed set: one variant inside CDS, one outside (skipped with warning)."""
-        query = 'NNNNN' + TINY_REF_SEQ + 'NNNNN'
-        matches = match_query_to_features(query, [feature_fwd])
-
-        variants = [
-            VariantCall(chrom='c', pos=2, ref='N', alt='A', allele_freq=0.5, depth=50),
-            VariantCall(chrom='c', pos=8, ref='A', alt='G', allele_freq=0.9, depth=100),
-        ]
-        remapped, warnings = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(remapped) == 1
-        assert remapped[0].pos == 3
-        assert len(warnings) == 1
-
-    def test_preserves_allele_freq_and_depth(self, feature_fwd: FeatureRecord) -> None:
-        """AF and depth should be carried through from the original variant."""
-        query = TINY_REF_SEQ
-        matches = match_query_to_features(query, [feature_fwd])
-
-        variants = [
-            VariantCall(
-                chrom='c', pos=3, ref='A', alt='G',
-                allele_freq=0.42, depth=999,
-            ),
-        ]
-        remapped, _ = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(remapped) == 1
-        assert remapped[0].allele_freq == pytest.approx(0.42)
-        assert remapped[0].depth == 999
-
-    def test_snp_stores_query_ref_codon(self, feature_fwd: FeatureRecord) -> None:
-        """SNP reconciliation stores the supplied-reference codon for downstream annotation."""
-        query = TINY_REF_SEQ
-        matches = match_query_to_features(query, [feature_fwd])
-
-        variants = [
-            VariantCall(chrom='c', pos=3, ref='A', alt='G', allele_freq=0.4, depth=20),
-        ]
-        remapped, _ = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(remapped) == 1
-        assert remapped[0].query_ref_codon == 'AAA'
-
-    def test_snp_stores_query_ref_codon_for_reverse_match(self) -> None:
-        """Reverse-strand matches must reconstruct the supplied codon in CDS orientation."""
-        feature_rev = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='rev',
-            protein='Rev',
-            start=0,
-            end=6,
-            strand='-',
-            codon_start=0,
-            nt_sequence='ATGAAA',
-        )
-        query = 'TTTCAT'  # reverse complement of ATGAAA
-        matches = [
-            FeatureMatch(
-                feature=feature_rev,
-                identity=1.0,
-                cds_coverage=1.0,
-                query_coverage=1.0,
-                query_start=0,
-                query_end=6,
-                strand='-',
-                cigar='6M',
-            ),
-        ]
-
-        variants = [
-            VariantCall(chrom='c', pos=5, ref='T', alt='C', allele_freq=0.8, depth=20),
-        ]
-        remapped, _ = reconcile_variants_for_matches(variants, matches, query)
-
-        assert len(remapped) == 1
-        assert remapped[0].query_ref_codon == 'ATG'
-
-# ──────────────────────────────────────────────────────────────────────
-# Integration: resolve_fasta_reference
-# ──────────────────────────────────────────────────────────────────────
-
-class TestResolveFastaReference:
-    def test_resolves_and_caches(self, fasta_db: Path, tmp_path: Path) -> None:
-        fasta_path = tmp_path / 'query.fasta'
-        fasta_path.write_text(f'>user_ref\n{TINY_REF_SEQ}\n')
-
-        conn = open_project_db(fasta_db)
-        name, seq, matches = resolve_fasta_query(
-            conn, fasta_path,
-        )
-
-        assert name == 'user_ref'
-        assert seq == TINY_REF_SEQ
-        assert len(matches) >= 1
-        assert matches[0].feature.name == 'gag'
-
-        # Second call should hit cache
-        name2, seq2, matches2 = resolve_fasta_query(
-            conn, fasta_path,
-        )
-        assert len(matches2) == len(matches)
-        conn.close()
-
-    def test_empty_fasta_raises(self, fasta_db: Path, tmp_path: Path) -> None:
-        fasta_path = tmp_path / 'empty.fasta'
-        fasta_path.write_text('')
-
-        conn = open_project_db(fasta_db)
-        with pytest.raises(ValueError, match='No sequences'):
-            resolve_fasta_query(conn, fasta_path)
-        conn.close()
-
-    def test_multi_record_fasta_raises(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        fasta_path = tmp_path / 'multi.fasta'
-        fasta_path.write_text(
-            f'>ref1\n{TINY_REF_SEQ}\n>ref2\n{TINY_REF_SEQ}\n'
-        )
-
-        conn = open_project_db(fasta_db)
-        with pytest.raises(ValueError, match='single-record'):
-            resolve_fasta_query(conn, fasta_path)
-        conn.close()
-
-    def test_trailing_ns_are_trimmed_before_matching(self, fasta_db: Path, tmp_path: Path) -> None:
-        fasta_path = tmp_path / 'query_trailing_n.fasta'
-        fasta_path.write_text(f'>user_ref\n{TINY_REF_SEQ}NNNNNN\n')
-
-        conn = open_project_db(fasta_db)
-        name, seq, matches = resolve_fasta_query(conn, fasta_path)
-
-        assert name == 'user_ref'
-        assert seq == TINY_REF_SEQ
-        assert len(matches) >= 1
-        conn.close()
-
-class TestFastaCacheRegression:
-    def test_cached_minus_strand_partial_coverage_matches_uncached(self, tmp_path: Path) -> None:
-        db_path = tmp_path / 'minus_cache_regression.db'
-        conn = create_schema(db_path)
-        conn.execute(
-            'INSERT INTO project (name, schema_version) VALUES (?, ?)',
-            ('Minus Cache Regression', 1),
-        )
-        conn.execute(
-            'INSERT INTO reference (project_id, name, length) VALUES (?, ?, ?)',
-            (1, 'ref1', 18),
-        )
-        feature_nt = 'ATGCAAGTCGGAAACTAA'
-        conn.execute(
-            'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?)',
-            (1, 'minus_feature', 'Minus', 0, 18, '-', feature_nt),
-        )
-        conn.execute('UPDATE feature SET codon_start = ? WHERE id = ?', (1, 1))
-        conn.execute('UPDATE feature SET has_rules = 1 WHERE id = 1')
-        conn.commit()
-
-        feature = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='minus_feature',
-            protein='Minus',
-            start=0,
-            end=18,
-            strand='-',
-            codon_start=1,
-            nt_sequence=feature_nt,
-        )
-        coding_region = 'NNNNN' + feature_nt[6:]
-        query_seq = str(Seq(coding_region).reverse_complement())
-        direct_match = FeatureMatch(
-            feature=feature,
-            identity=1.0,
-            cds_coverage=12 / 18,
-            query_coverage=1.0,
-            query_start=0,
-            query_end=len(query_seq),
-            strand='-',
-            cigar='5I12M',
-            cds_start=6,
-        )
-
-        uncached_variants, uncached_gaps = fasta_to_vcf(query_seq, [direct_match])
-        assert not any(len(v.alt) > len(v.ref) for v in uncached_variants)
-
-        checksum = sequence_checksum(query_seq)
-        store_mappings(conn, checksum, [direct_match])
-        loaded = load_cached_mappings(conn, checksum)
-        conn.close()
-
-        assert loaded is not None
-        assert len(loaded) == 1
-        assert loaded[0].cds_start == 6
-
-        cached_variants, cached_gaps = fasta_to_vcf(query_seq, loaded)
-
-        uncached_signature = sorted((v.pos, v.ref, v.alt) for v in uncached_variants)
-        cached_signature = sorted((v.pos, v.ref, v.alt) for v in cached_variants)
-        assert cached_signature == uncached_signature
-        assert [(g.feature_name, g.codon_start, g.codon_end) for g in cached_gaps] == [
-            (g.feature_name, g.codon_start, g.codon_end) for g in uncached_gaps
-        ]
-        assert not any(len(v.alt) > len(v.ref) for v in cached_variants)
-
-# ──────────────────────────────────────────────────────────────────────
-# CLI end-to-end: profile --ref-fasta
-# ──────────────────────────────────────────────────────────────────────
 
 @pytest.fixture()
 def mat_peptide_db(tmp_path: Path) -> Path:
-    """Project DB shaped like stanford-hiv: rules on a mat_peptide whose parent CDS is ruleless."""
-    db_path = tmp_path / 'mat_peptide_project.db'
-    conn = create_schema(db_path)
-    conn.execute(
-        'INSERT INTO project (name, schema_version) VALUES (?, ?)',
-        ('MatPeptide Test', 15),
+    return build_project_db(
+        tmp_path / 'mat_peptide_project.db', name='MatPeptide Test',
+        references=[{
+            'name': TINY_REF_NAME, 'length': len(TINY_REF_SEQ),
+            'features': [
+                {'name': 'gag-pol', 'protein': 'GagPol', 'start': 0, 'end': 87, 'nt_sequence': TINY_REF_SEQ, 'feature_type': 'CDS'},
+                {'name': 'prot', 'protein': 'Prot', 'start': 0, 'end': 87, 'nt_sequence': TINY_REF_SEQ, 'feature_type': 'mat_peptide', 'parent_feature_name': 'gag-pol'},
+            ],
+        }],
+        rules=[{'feature': 'prot', 'drug': 'TestDrug', 'position': 1, 'reference': 'K', 'mutation': 'E', 'phenotype': 'resistant'}],
+        mark_has_rules=True,
     )
-    conn.execute(
-        'INSERT INTO reference (project_id, name, length) VALUES (?, ?, ?)',
-        (1, TINY_REF_NAME, len(TINY_REF_SEQ)),
-    )
-    # Ruleless parent CDS spanning the reference (stanford-hiv: gag-pol).
-    conn.execute(
-        'INSERT INTO feature (reference_id, name, protein, start, end, strand, '
-        'nt_sequence, feature_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        (1, 'gag-pol', 'GagPol', 0, 87, '+', TINY_REF_SEQ, 'CDS'),
-    )
-    # Rule-backed mat_peptide child (stanford-hiv: protease/RT/integrase).
-    conn.execute(
-        'INSERT INTO feature (reference_id, name, protein, start, end, strand, '
-        'nt_sequence, feature_type, parent_feature_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        (1, 'prot', 'Prot', 0, 87, '+', TINY_REF_SEQ, 'mat_peptide', 'gag-pol'),
-    )
-    conn.execute(
-        'INSERT INTO drug (project_id, name) VALUES (?, ?)',
-        (1, 'TestDrug'),
-    )
-    conn.execute(
-        'INSERT INTO resistance_rule '
-        '(feature_id, drug_id, position, reference, mutation, phenotype) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
-        (2, 1, 1, 'K', 'E', 'resistant'),
-    )
-    conn.execute('UPDATE feature SET has_rules = 1 WHERE id = 2')
-    conn.commit()
-    conn.close()
-    return db_path
 
 
-class TestLoadReferenceDataReportFeatures:
-    """_load_reference_data also returns the full (reporting) feature list."""
+@pytest.fixture()
+def feature_fwd() -> FeatureRecord:
+    return FeatureRecord(1, 1, 'gag', 'Gag', 0, 87, '+', 0, nt_sequence=TINY_REF_SEQ)
 
-    def test_returns_report_features_as_fifth_element(
-        self, mat_peptide_db: Path,
-    ) -> None:
-        conn = open_project_db(mat_peptide_db)
-        features, _rules, _formula_rules, _rule_names, report_features = (
-            _load_reference_data(conn, 1)
-        )
-        conn.close()
-
-        assert [f.name for f in features] == ['prot']
-        assert [f.name for f in report_features] == ['gag-pol', 'prot']
-
-    def test_report_features_include_ruleless_cds(
-        self, fasta_db: Path,
-    ) -> None:
-        conn = open_project_db(fasta_db)
-        _features, _rules, _formula_rules, _rule_names, report_features = (
-            _load_reference_data(conn, 1)
-        )
-        conn.close()
-
-        assert [f.name for f in report_features] == ['gag']
-
-
-class TestProfileFastaCli:
-    def test_profile_requires_ref_fasta(self, fasta_db: Path, tmp_path: Path) -> None:
-        vcf_path = tmp_path / 'sample.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            'user_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n'
-        )
-
-        result = CliRunner().invoke(app, [
-            'vcf',
-            '--project', str(fasta_db),
-            '--vcf', str(vcf_path),
-            '--output', str(tmp_path / 'out'),
-        ])
-
-        assert result.exit_code != 0
-        clean_output = strip_ansi(result.output)
-        assert 'Missing option' in clean_output
-        assert '--ref-fasta' in clean_output
-
-    def test_fasta_profile_uses_metadata_of_matched_reference(
-        self, fasta_db_multi_reference: Path, tmp_path: Path,
-    ) -> None:
-        """Report metadata should come from the reference of the matched feature."""
-        fasta_path = tmp_path / 'user_ref_b.fasta'
-        # Use the same repeated motif as refB in the fixture
-        ref_b_seq = ('CCCCGGGAAATTTCCCGGGAAATTTCCCGG' * 20)[:600]
-        query = ref_b_seq
-        fasta_path.write_text(f'>user_ref_b\n{query}\n')
-
-        vcf_path = tmp_path / 'fasta_ref_b.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            'user_ref_b\t4\t.\tC\tG\t100\tPASS\tAF=0.95;DP=500\n'
-        )
-
-        output_dir = tmp_path / 'fasta_ref_b_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(fasta_db_multi_reference),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code == 0, result.output
-        html = (output_dir / f'{vcf_path.stem}.report.html').read_text()
-        assert 'refB' in html
-        assert 'Organism B' in html
-
-    def test_fasta_profile_detects_resistance_hit(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """VCF variant at user FASTA pos 9 remaps to pos 4 and triggers K2E."""
-        fasta_path = tmp_path / 'user_ref.fasta'
-        query = 'NNNNN' + TINY_REF_SEQ + 'NNNNN'
-        fasta_path.write_text(f'>user_ref\n{query}\n')
-
-        vcf_path = tmp_path / 'fasta_hit.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            'user_ref\t9\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n'
-        )
-
-        output_dir = tmp_path / 'fasta_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(fasta_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code == 0, result.output
-        assert '1 total database hits' in result.output
-
-    def test_fasta_profile_excludes_non_cds_variants(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """Variants outside CDS should be excluded after remapping."""
-        fasta_path = tmp_path / 'user_ref.fasta'
-        query = 'NNNNN' + TINY_REF_SEQ + 'NNNNN'
-        fasta_path.write_text(f'>user_ref\n{query}\n')
-
-        vcf_path = tmp_path / 'outside.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            'user_ref\t2\t.\tN\tA\t50\tPASS\tAF=0.5;DP=100\n'
-        )
-
-        output_dir = tmp_path / 'outside_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(fasta_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code == 0, result.output
-        assert '0 total database hits' in result.output
-
-    def test_fasta_profile_html_output_contains_expected_fields(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """HTML output with FASTA remapping should contain key fields."""
-        fasta_path = tmp_path / 'user_ref.fasta'
-        fasta_path.write_text(f'>user_ref\n{TINY_REF_SEQ}\n')
-
-        vcf_path = tmp_path / 'json_test.vcf'
-        vcf_path.write_text(
-            '##fileformat=VCFv4.2\n'
-            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
-            'user_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n'
-        )
-
-        output_dir = tmp_path / 'json_results'
-        runner = CliRunner()
-        result = runner.invoke(app, [
-            'vcf',
-            '--project', str(fasta_db),
-            '--vcf', str(vcf_path),
-            '--ref-fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--min-af', '0.01',
-            '--min-depth', '0',
-        ])
-
-        assert result.exit_code == 0, result.output
-        html = (output_dir / f'{vcf_path.stem}.report.html').read_text()
-        assert TINY_REF_NAME in html
-        assert 'gag' in html
-
-    def test_mat_peptide_rules_render_plot_with_full_genome_overview(
-        self, mat_peptide_db: Path, tmp_path: Path,
-    ) -> None:
-        """Rules on a mat_peptide must still produce a plot whose genome
-        overview draws the ruleless parent CDS (stanford-hiv regression)."""
-        # One-SNP consensus: codon 1 K -> E triggers the mat_peptide rule.
-        query_seq = TINY_REF_SEQ[:3] + 'GAA' + TINY_REF_SEQ[6:]
-        fasta_path = tmp_path / 'query.fasta'
-        fasta_path.write_text(f'>query\n{query_seq}\n')
-
-        output_dir = tmp_path / 'mp_results'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(mat_peptide_db),
-            '--fasta', str(fasta_path),
-            '--output', str(output_dir),
-        ])
-
-        assert result.exit_code == 0, result.output
-        html = (output_dir / 'query.report.html').read_text()
-        match = re.search(r'data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)', html)
-        assert match is not None, 'report must embed the plot SVG'
-        svg = base64.b64decode(match.group(1)).decode('utf-8')
-        # The ruleless parent CDS must appear in the genome overview.
-        assert 'gag-pol' in svg
-
-# ──────────────────────────────────────────────────────────────────────
-# FASTA consensus profiling — unit + integration tests
-# ──────────────────────────────────────────────────────────────────────
-
-# Simple 12-nt CDS: ATG AAA GCT TAA = M K A *
-_SIMPLE_CDS = 'ATGAAAGCTTAA'
 
 @pytest.fixture()
 def simple_feature() -> FeatureRecord:
-    """Minimal 4-codon feature for FASTA consensus profiling tests."""
-    return FeatureRecord(
-        id=1, reference_id=1, name='gag', protein='Gag',
-        start=0, end=12, strand='+', codon_start=0,
-        nt_sequence=_SIMPLE_CDS,
-        aa_sequence='MKA*',
+    return FeatureRecord(1, 1, 'gag', 'Gag', 0, 12, '+', 0, nt_sequence=_SIMPLE_CDS, aa_sequence='MKA*')
+
+
+def _split_feature(*, strand: str) -> FeatureRecord:
+    segs = (FeatureSegment(0, 0, 6), FeatureSegment(1, 12, 18)) if strand == '+' else (FeatureSegment(0, 12, 18), FeatureSegment(1, 0, 6))
+    return FeatureRecord(99, 1, f'split_{strand}', 'Split', 0, 18, strand, 0, nt_sequence='ATGAAAGGGTCC', segments=segs)
+
+
+def _long_coding_reference() -> str:
+    rng = random.Random(42)
+    codons = ('GCT', 'GAT', 'GAA', 'TCC', 'CAG', 'AAC', 'CTG', 'TAC', 'GGA', 'ATC', 'CAA', 'TTG', 'GTC', 'AGC', 'AAG', 'TTC', 'GCG', 'ACC', 'GGT', 'CAT')
+    return ''.join(rng.choice(codons) for _ in range(700))
+
+
+# ── Coordinate mapping & variant remapping ───────────────────────────────────
+
+class TestCoordinateMappingAndRemap:
+    @pytest.mark.parametrize(
+        'cigar,qstart,qend,strand,qlen,expected_pairs,absent_keys',
+        [
+            ('30M', 10, 40, '+', 100, [(10, 0), (39, 29)], [9, 40]),
+            ('5M3I5M', 0, 13, '+', 20, [(0, 0), (4, 4), (8, 5)], [5, 6, 7]),
+            ('5M2D5M', 0, 10, '+', 20, [(0, 0), (4, 4), (5, 7), (9, 11)], []),
+            ('10M', 80, 90, '-', 100, [(89, 0), (80, 9)], []),
+        ],
     )
-
-class TestFastaToVcf:
-    def test_compacts_consecutive_deletion_run_into_single_variant(
-        self,
-        simple_feature: FeatureRecord,
+    def test_build_query_to_cds_map(
+        self, cigar: str, qstart: int, qend: int, strand: str, qlen: int,
+        expected_pairs: list[tuple[int, int]], absent_keys: list[int],
     ) -> None:
-        """A contiguous 3-nt deletion run should emit one compacted deletion variant."""
-        aligned_ref = 'ATGAAAGCTTAA'
-        aligned_query = 'ATG---GCTTAA'
+        q2c = _build_query_to_cds_map(cigar, qstart, qend, strand, qlen)
+        for k, v in expected_pairs:
+            assert q2c[k] == v
+        for k in absent_keys:
+            assert k not in q2c
 
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            simple_feature,
-            covered_cds_start=0,
-            covered_cds_end=12,
+    @pytest.mark.parametrize('strand,c0,c29', [('+', 10, 39), ('-', 39, 10)])
+    def test_cds_to_genomic_roundtrip(self, strand: str, c0: int, c29: int) -> None:
+        feat = FeatureRecord(1, 1, 'g', '', 10, 40, strand, 0)
+        assert (feat.cds_to_genomic_position(0), feat.cds_to_genomic_position(29)) == (c0, c29)
+        assert all(feat.genomic_to_cds_position(feat.cds_to_genomic_position(c)) == c for c in range(30))
+
+    @pytest.mark.parametrize(
+        'strand,pairs',
+        [
+            ('+', [(0, 0), (5, 5), (12, 6), (17, 11)]),
+            ('-', [(17, 0), (12, 5), (5, 6), (0, 11)]),
+        ],
+    )
+    def test_split_feature_roundtrip_and_projection(self, strand: str, pairs: list[tuple[int, int]]) -> None:
+        feat = _split_feature(strand=strand)
+        assert feat.contains(0) and not feat.contains(6) and feat.genomic_to_cds_position(6) is None
+        for g, c in pairs:
+            assert feat.genomic_to_cds_position(g) == c and feat.cds_to_genomic_position(c) == g
+        if strand == '+':
+            assert _make_variant_from_coding_nt(feat, 7, 'G', 'A').pos == 13
+
+    def test_remap_variants_positions_metadata_warnings_and_reverse_codon(self, feature_fwd: FeatureRecord) -> None:
+        flanked = 'NNNNN' + TINY_REF_SEQ + 'NNNNN'
+        matches = match_query_to_features(flanked, [feature_fwd])
+
+        # Exact remap + outside CDS exclusion + warning
+        remapped, warns = reconcile_variants_for_matches(
+            [VariantCall('c', 2, 'N', 'A', 0.5, 50), VariantCall('c', 8, 'A', 'G', 0.42, 999)],
+            matches, flanked,
         )
+        assert len(remapped) == 1 and len(warns) == 1
+        assert (remapped[0].pos, remapped[0].ref, remapped[0].alt, remapped[0].depth) == (3, 'A', 'G', 999)
+        assert remapped[0].allele_freq == pytest.approx(0.42)
+        assert remapped[0].query_ref_codon == 'AAA'
 
-        assert gaps == []
-        deletion_variants = [variant for variant in variants if len(variant.ref) > len(variant.alt)]
-        assert len(deletion_variants) == 1
-        deletion = deletion_variants[0]
-        assert deletion.ref == 'GAAA'
-        assert deletion.alt == 'G'
+        # REF base mismatch produces warning
+        m_exact = match_query_to_features(TINY_REF_SEQ, [feature_fwd])
+        rem_bad, w_bad = reconcile_variants_for_matches([VariantCall('u', 0, 'T', 'G', 0.5, 50)], m_exact, TINY_REF_SEQ)
+        assert rem_bad == [] and len(w_bad) == 1 and 'VCF REF' in w_bad[0]
 
-    def test_iupac_two_way_ambiguity_splits_over_all_options(self, simple_feature: FeatureRecord) -> None:
-        """IUPAC R={A,G} vs ref=A: AF is split over ALL options (incl. the reference base),
-        so the single mutation ALT G gets 1/len(options)=0.5, not 1.0.
-
-        The reference base is one of the equally-likely possibilities (= no mutation), so the
-        denominator is the full option set size, not the non-reference alt count.
-        """
-        aligned_ref = 'ATGAAAGCTTAA'
-        aligned_query = 'ATGRAAGCTTAA'
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            simple_feature,
-            covered_cds_start=0,
-            covered_cds_end=12,
+        # Reverse-strand query_ref_codon in CDS orientation
+        f_rev = FeatureRecord(1, 1, 'rev', 'Rev', 0, 6, '-', 0, nt_sequence='ATGAAA')
+        rem_rev, _ = reconcile_variants_for_matches(
+            [VariantCall('c', 5, 'T', 'C', 0.8, 20)],
+            [FeatureMatch(f_rev, 1.0, 1.0, 1.0, 0, 6, '-', '6M')],
+            'TTTCAT',
         )
+        assert len(rem_rev) == 1 and rem_rev[0].query_ref_codon == 'ATG'
 
-        assert gaps == []
-        assert len(variants) == 1
-        variant = variants[0]
-        assert variant.ref == 'A'
-        assert variant.alt == 'G'
-        assert variant.allele_freq == pytest.approx(0.5)
-        assert variant.query_ref_codon == 'RAA'
 
-    def test_full_n_codon_is_coverage_gap_and_not_emitted_as_variants(
-        self,
-        simple_feature: FeatureRecord,
-    ) -> None:
-        """A full NNN codon should be marked as uncovered and skipped for variant emission."""
-        aligned_ref = 'ATGAAAGCTTAA'
-        aligned_query = 'ATGNNNGCTTAA'
+# ── Query resolution, cache regression & report_features ─────────────────────
 
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            simple_feature,
-            covered_cds_start=0,
-            covered_cds_end=12,
-        )
-
-        assert variants == []
-        assert len(gaps) == 1
-        assert gaps[0].feature_name == simple_feature.name
-        assert gaps[0].codon_start == 1
-        assert gaps[0].codon_end == 1
-
-    def test_partial_n_codon_remains_assessable_for_iupac_variants(
-        self,
-        simple_feature: FeatureRecord,
-    ) -> None:
-        """Partial ambiguity (e.g. AAN) should stay assessable and emit IUPAC SNP variants.
-
-        N={A,C,G,T} vs ref=A: each mutation ALT (C,G,T) gets 1/len(options)=1/4, because the
-        reference base A is one of the four equally-likely possibilities.
-        """
-        aligned_ref = 'ATGAAAGCTTAA'
-        aligned_query = 'ATGAANGCTTAA'
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            simple_feature,
-            covered_cds_start=0,
-            covered_cds_end=12,
-        )
-
-        assert gaps == []
-        assert len(variants) == 3
-        assert {variant.alt for variant in variants} == {'C', 'G', 'T'}
-        assert all(variant.ref == 'A' for variant in variants)
-        assert all(variant.allele_freq == pytest.approx(1 / 4) for variant in variants)
-        assert all(variant.query_ref_codon == 'AAN' for variant in variants)
-
-    def test_minus_strand_insertion_keeps_anchor_first_in_genomic_orientation(self) -> None:
-        """Minus-strand insertion should emit VCF-style REF/ALT with anchor at ALT start."""
-        feature = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='rev',
-            protein='Rev',
-            start=0,
-            end=6,
-            strand='-',
-            codon_start=0,
-            nt_sequence='CTCATC',
-            aa_sequence='',
-        )
-        aligned_ref = 'CTC------ATC'
-        aligned_query = 'CTCCCCAAAATC'
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            feature,
-            covered_cds_start=0,
-            covered_cds_end=6,
-        )
-
-        assert gaps == []
-        assert len(variants) == 1
-        variant = variants[0]
-        assert variant.pos == 2
-        assert variant.ref == 'T'
-        assert variant.alt == 'TTTTGGG'
-
-    def test_insertion_uses_reference_anchor_even_if_query_anchor_is_snp(
-        self,
-        simple_feature: FeatureRecord,
-    ) -> None:
-        """Insertion REF/ALT must remain reference-anchored even with anchor SNP in query."""
-        aligned_ref = 'ATGA-AAGCTTAA'
-        aligned_query = 'ATGGTAAGCTTAA'
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            simple_feature,
-            covered_cds_start=0,
-            covered_cds_end=12,
-        )
-
-        assert gaps == []
-        insertion_variants = [v for v in variants if len(v.alt) > len(v.ref)]
-        assert len(insertion_variants) == 1
-        insertion = insertion_variants[0]
-        assert insertion.pos == 3
-        assert insertion.ref == 'A'
-        assert insertion.alt == 'AT'
-
-    def test_minus_strand_deletion_keeps_anchor_first_in_genomic_orientation(self) -> None:
-        """Minus-strand deletion should emit VCF-style REF/ALT with anchor at REF start."""
-        feature = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='rev',
-            protein='Rev',
-            start=0,
-            end=8,
-            strand='-',
-            codon_start=0,
-            nt_sequence='CTCAAATC',
-            aa_sequence='',
-        )
-        aligned_ref = 'CTCAAATC'
-        aligned_query = 'CTC---TC'
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            feature,
-            covered_cds_start=0,
-            covered_cds_end=8,
-        )
-
-        assert gaps == []
-        assert len(variants) == 1
-        variant = variants[0]
-        assert variant.pos == 1
-        assert variant.ref == 'ATTT'
-        assert variant.alt == 'A'
-
-    def test_deletion_uses_reference_anchor_even_if_query_anchor_is_snp(
-        self,
-        simple_feature: FeatureRecord,
-    ) -> None:
-        """Deletion REF/ALT must remain reference-anchored even with anchor SNP in query."""
-        aligned_ref = 'ATGAAAGCTTAA'
-        aligned_query = 'ATGG--GCTTAA'
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            simple_feature,
-            covered_cds_start=0,
-            covered_cds_end=12,
-        )
-
-        assert gaps == []
-        deletion_variants = [v for v in variants if len(v.ref) > len(v.alt)]
-        assert len(deletion_variants) == 1
-        deletion = deletion_variants[0]
-        assert deletion.pos == 3
-        assert deletion.ref == 'AAA'
-        assert deletion.alt == 'A'
-
-class TestFastaConsensusCli:
-    """End-to-end CLI test for --fasta consensus input mode."""
-
-    def test_fasta_consensus_detects_resistance_hit(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """Consensus FASTA with K→E at codon 1 should trigger the resistance rule."""
-        # Introduce K→E at codon 1 of TINY_REF_SEQ
-        mutant = 'ATG' + 'GAA' + TINY_REF_SEQ[6:]
-        fasta_path = tmp_path / 'consensus.fasta'
-        fasta_path.write_text(f'>consensus\n{mutant}\n')
-
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(output_dir),
-        ])
-
-        assert result.exit_code == 0, result.output
-        assert '1 total database hits' in result.output
-
-    def test_fasta_consensus_no_change_no_hits(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """Identical consensus → 0 database hits."""
-        fasta_path = tmp_path / 'identical.fasta'
-        fasta_path.write_text(f'>identical\n{TINY_REF_SEQ}\n')
-
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(output_dir),
-        ])
-
-        assert result.exit_code == 0, result.output
-        assert '0 total database hits' in result.output
-
-    def test_fasta_consensus_writes_optional_json_export(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        fasta_path = tmp_path / 'identical_json.fasta'
-        fasta_path.write_text(f'>identical\n{TINY_REF_SEQ}\n')
-
-        output_dir = tmp_path / 'out_json'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--export', 'json',
-        ])
-
-        assert result.exit_code == 0, result.output
-        json_path = output_dir / f'{fasta_path.stem}.results.json'
-        assert json_path.exists()
-
-    def test_fasta_consensus_writes_repeated_export_formats(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        fasta_path = tmp_path / 'identical_multi_export.fasta'
-        fasta_path.write_text(f'>identical\n{TINY_REF_SEQ}\n')
-
-        output_dir = tmp_path / 'out_multi_export'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--export', 'json',
-            '--export', 'pdf',
-        ])
-
-        assert result.exit_code == 0, result.output
-        html_path = output_dir / f'{fasta_path.stem}.report.html'
-        json_path = output_dir / f'{fasta_path.stem}.results.json'
-        pdf_path = output_dir / f'{fasta_path.stem}.report.pdf'
-        assert html_path.exists()
-        assert json_path.exists()
-        assert pdf_path.exists()
-
-class TestReverseStrandMappyParity:
-    """Regression tests for reverse-strand FASTA profiling with mappy CIGAR handling."""
-
-    def _build_long_coding_reference(self) -> str:
-        rng = random.Random(42)
-        codons = (
-            'GCT', 'GAT', 'GAA', 'TCC', 'CAG', 'AAC', 'CTG', 'TAC',
-            'GGA', 'ATC', 'CAA', 'TTG', 'GTC', 'AGC', 'AAG', 'TTC',
-            'GCG', 'ACC', 'GGT', 'CAT',
-        )
-        return ''.join(rng.choice(codons) for _ in range(700))
-
-    def _profile_reverse_query(
-        self,
-        coding_reference: str,
-        coding_query: str,
-    ) -> list[tuple[int, str, str, str]]:
-        query = str(Seq(coding_query).reverse_complement())
-        feature = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='rev',
-            protein='Rev',
-            start=0,
-            end=len(coding_reference),
-            strand='-',
-            codon_start=0,
-            nt_sequence=coding_reference,
-            aa_sequence='',
-        )
-
-        matches = match_query_to_features(
-            query,
-            [feature],
-        )
-        assert len(matches) == 1
-        assert matches[0].strand == '-'
-
-        variants, gaps = fasta_to_vcf(query, [matches[0]])
-        assert gaps == []
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-        return [
-            (ann.codon_pos, ann.consequence, ann.ref_aa, ann.alt_aa)
-            for ann in annotations
-        ]
-
-    def test_reverse_frameshift_is_single_event_in_mappy(self) -> None:
-        coding_reference = self._build_long_coding_reference()
-        event_pos = 901
-        coding_query = coding_reference[:event_pos] + coding_reference[event_pos + 1:]
-
-        mappy = self._profile_reverse_query(coding_reference, coding_query)
-
-        assert len(mappy) == 1
-        assert mappy[0][1] == 'frameshift'
-
-    def test_reverse_triplet_deletion_is_single_event_in_mappy(self) -> None:
-        coding_reference = self._build_long_coding_reference()
-        event_pos = 900
-        coding_query = coding_reference[:event_pos] + coding_reference[event_pos + 3:]
-
-        mappy = self._profile_reverse_query(coding_reference, coding_query)
-
-        assert len(mappy) == 1
-        assert mappy[0][1] == 'deletion'
-
-    def test_reverse_triplet_insertion_is_single_event_in_mappy(self) -> None:
-        coding_reference = self._build_long_coding_reference()
-        event_pos = 900
-        coding_query = coding_reference[:event_pos] + 'GCC' + coding_reference[event_pos:]
-
-        mappy = self._profile_reverse_query(coding_reference, coding_query)
-
-        assert len(mappy) == 1
-        assert mappy[0][1] == 'insertion'
-
-    def test_minus_strand_nucleotide_assessed_in_internal_reference_direction(self) -> None:
-        """
-        Verify that FASTA-profiled minus-strand variants are assessed in internal
-        reference coordinates (like VCF mode).
-
-        For a minus-strand feature, nt_sequence is stored in coding (5'→3') orientation.
-       When we profile a query on minus strand, aligned_ref and aligned_query are
-        built relative to this internal coding sequence, independent of the
-        actual genomic orientation.
-        """
-        # Tiny 18-nt ref: ATG CAA GTC GGA AAC TAA (M Q V G N * in protein)
-        internal_ref = 'ATGCAAGTCGGAAACTAA'
-
-        # Create mutation in internal frame: codon 1 CAA → AAG (Q → K)
-        internal_variant = 'ATGAAGGTCGGAAACTAA'
-
-        # Create a genomic RC query (how it appears when matching to minus-strand feature)
-        query_on_minus_strand = str(Seq(internal_variant).reverse_complement())
-
-        # After matching and reverse-complement handling in _profile_feature_to_variants,
-        # the region gets reverse-complemented back to coding orientation
-        region_in_coding_orientation = str(Seq(query_on_minus_strand).reverse_complement())
-        assert region_in_coding_orientation == internal_variant
-
-        # Create feature with internal ref
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='minus_feature', protein='Test',
-            start=0, end=18, strand='-', codon_start=0,
-            nt_sequence=internal_ref,
-        )
-
-        # Directly test variant emission using fasta_to_vcf logic
-        # Manually call _variants_from_alignment with aligned strings
-        aligned_ref = internal_ref.upper()
-        aligned_query = region_in_coding_orientation.upper()
-
-        variants, gaps = _variants_from_alignment(
-            aligned_ref,
-            aligned_query,
-            feature,
-            covered_cds_start=0,
-            covered_cds_end=18,
-        )
-
-        # Annotate the variants
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-
-        # Must detect Q→K at codon 1 in the internal reference frame
-        aa_changes = [(a.codon_pos, a.ref_aa, a.alt_aa) for a in annotations]
-        assert any(
-            pos == 1 and ref == 'Q' and alt == 'K'
-            for pos, ref, alt in aa_changes
-        ), f'Expected Q→K at codon 1, got: {aa_changes}'
-
-
-class TestMappyGapPenalty:
-    """Tests that the elevated gap open penalty (O1=6) preserves real indels
-    while suppressing compensating indel artifacts on divergent sequences."""
-
-    @staticmethod
-    def _build_long_coding_reference() -> str:
-        """Generate a ~2100 nt coding reference from 20 codons, seed 42."""
-        rng = random.Random(42)
-        codons = (
-            'GCT', 'GAT', 'GAA', 'TCC', 'CAG', 'AAC', 'CTG', 'TAC',
-            'GGA', 'ATC', 'CAA', 'TTG', 'GTC', 'AGC', 'AAG', 'TTC',
-            'GCG', 'ACC', 'GGT', 'CAT',
-        )
-        return ''.join(rng.choice(codons) for _ in range(700))
-
-    @staticmethod
-    def _profile_forward_query(
-        coding_reference: str,
-        coding_query: str,
-    ) -> list[tuple[int, str, str, str]]:
-        """Align + strand coding_query to coding_reference and return annotated variants."""
-        feature = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='fwd',
-            protein='Fwd',
-            start=0,
-            end=len(coding_reference),
-            strand='+',
-            codon_start=0,
-            nt_sequence=coding_reference,
-            aa_sequence='',
-        )
-        matches = match_query_to_features(coding_query, [feature])
-        assert len(matches) == 1
-        assert matches[0].strand == '+'
-        variants, gaps = fasta_to_vcf(coding_query, [matches[0]])
-        assert gaps == []
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-        return [
-            (ann.codon_pos, ann.consequence, ann.ref_aa, ann.alt_aa)
-            for ann in annotations
-        ]
-
-    @staticmethod
-    def _profile_reverse_query(
-        coding_reference: str,
-        coding_query: str,
-    ) -> list[tuple[int, str, str, str]]:
-        """Align - strand coding_query (RC) to coding_reference and return annotated variants."""
-        query = str(Seq(coding_query).reverse_complement())
-        feature = FeatureRecord(
-            id=1,
-            reference_id=1,
-            name='rev',
-            protein='Rev',
-            start=0,
-            end=len(coding_reference),
-            strand='-',
-            codon_start=0,
-            nt_sequence=coding_reference,
-            aa_sequence='',
-        )
-        matches = match_query_to_features(query, [feature])
-        assert len(matches) == 1
-        assert matches[0].strand == '-'
-        variants, gaps = fasta_to_vcf(query, [matches[0]])
-        assert gaps == []
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-        return [
-            (ann.codon_pos, ann.consequence, ann.ref_aa, ann.alt_aa)
-            for ann in annotations
-        ]
-
-    # ── Single-nt deletion (true frameshift) must still be detected ──
-
-    def test_forward_single_nt_deletion_detected_as_frameshift(self) -> None:
-        """A 1-nt deletion must still be called as a frameshift with O1=6."""
-        ref = self._build_long_coding_reference()
-        event_pos = 901
-        query = ref[:event_pos] + ref[event_pos + 1:]
-        result = self._profile_forward_query(ref, query)
-        frameshifts = [(pos, cs) for pos, cs, _, _ in result if cs == 'frameshift']
-        assert len(frameshifts) >= 1, (
-            f'Expected at least 1 frameshift, got: {result}'
-        )
-
-    def test_reverse_single_nt_deletion_detected_as_frameshift(self) -> None:
-        """A 1-nt deletion on reverse strand must still be called as frameshift with O1=6."""
-        ref = self._build_long_coding_reference()
-        event_pos = 901
-        query = ref[:event_pos] + ref[event_pos + 1:]
-        result = self._profile_reverse_query(ref, query)
-        frameshifts = [(pos, cs) for pos, cs, _, _ in result if cs == 'frameshift']
-        assert len(frameshifts) >= 1, (
-            f'Expected at least 1 frameshift, got: {result}'
-        )
-
-    # ── In-frame 3-nt deletion (codon deletion) must still be detected ──
-
-    def test_forward_triplet_deletion_detected(self) -> None:
-        """A 3-nt in-frame deletion must still be called as a deletion with O1=6."""
-        ref = self._build_long_coding_reference()
-        event_pos = 900
-        query = ref[:event_pos] + ref[event_pos + 3:]
-        result = self._profile_forward_query(ref, query)
-        deletions = [(pos, cs) for pos, cs, _, _ in result if cs == 'deletion']
-        assert len(deletions) >= 1, (
-            f'Expected at least 1 deletion, got: {result}'
-        )
-
-    def test_reverse_triplet_deletion_detected(self) -> None:
-        """A 3-nt in-frame deletion on reverse strand must still be detected with O1=6."""
-        ref = self._build_long_coding_reference()
-        event_pos = 900
-        query = ref[:event_pos] + ref[event_pos + 3:]
-        result = self._profile_reverse_query(ref, query)
-        deletions = [(pos, cs) for pos, cs, _, _ in result if cs == 'deletion']
-        assert len(deletions) >= 1, (
-            f'Expected at least 1 deletion, got: {result}'
-        )
-
-    # ── In-frame 3-nt insertion (codon insertion) must still be detected ──
-
-    def test_forward_triplet_insertion_detected(self) -> None:
-        """A 3-nt in-frame insertion must still be called as an insertion with O1=6."""
-        ref = self._build_long_coding_reference()
-        event_pos = 900
-        query = ref[:event_pos] + 'GCC' + ref[event_pos:]
-        result = self._profile_forward_query(ref, query)
-        insertions = [(pos, cs) for pos, cs, _, _ in result if cs == 'insertion']
-        assert len(insertions) >= 1, (
-            f'Expected at least 1 insertion, got: {result}'
-        )
-
-    def test_reverse_triplet_insertion_detected(self) -> None:
-        """A 3-nt in-frame insertion on reverse strand must still be detected with O1=6."""
-        ref = self._build_long_coding_reference()
-        event_pos = 900
-        query = ref[:event_pos] + 'GCC' + ref[event_pos:]
-        result = self._profile_reverse_query(ref, query)
-        insertions = [(pos, cs) for pos, cs, _, _ in result if cs == 'insertion']
-        assert len(insertions) >= 1, (
-            f'Expected at least 1 insertion, got: {result}'
-        )
-
-    # ── Divergent sequences with SNPs only should produce no indels ──
-
-    def test_divergent_snp_only_sequence_no_spurious_indels(self) -> None:
-        """~85% identity with SNPs only must not produce spurious frameshifts with O1=6."""
-        ref = self._build_long_coding_reference()
-        rng = random.Random(99)
-        bases = 'ACGT'
-        query_chars = list(ref)
-        # Mutate ~15% of positions — enough to be divergent but O1=6 reliably
-        # prevents compensating indel artifacts at this identity level
-        for i in range(len(query_chars)):
-            if rng.random() < 0.15:
-                alt = rng.choice([b for b in bases if b != query_chars[i]])
-                query_chars[i] = alt
-        query = ''.join(query_chars)
-
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='fwd', protein='Fwd',
-            start=0, end=len(ref), strand='+', codon_start=0,
-            nt_sequence=ref, aa_sequence='',
-        )
-        matches = match_query_to_features(query, [feature])
-        assert len(matches) == 1
-        # Identity should be around 0.85
-        assert matches[0].identity > 0.80, (
-            f'Identity too low: {matches[0].identity:.3f}'
-        )
-
-        variants, gaps = fasta_to_vcf(query, [matches[0]])
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-        frameshifts = [a for a in annotations if a.consequence == 'frameshift']
-        assert len(frameshifts) == 0, (
-            f'Expected 0 frameshifts on SNP-only divergent sequence, '
-            f'got {len(frameshifts)}: '
-            f'{[(a.codon_pos, a.ref_aa, a.alt_aa) for a in frameshifts]}'
-        )
-
-    # ── Divergent sequences with a real 1-nt frameshift ──
-
-    def test_divergent_sequence_real_frameshift_detected(self) -> None:
-        """~85% identity + real 1-nt deletion must produce at least 1 frameshift with O1=6."""
-        ref = self._build_long_coding_reference()
-        rng = random.Random(99)
-        bases = 'ACGT'
-        query_chars = list(ref)
-        for i in range(len(query_chars)):
-            if rng.random() < 0.15:
-                alt = rng.choice([b for b in bases if b != query_chars[i]])
-                query_chars[i] = alt
-                alt = rng.choice([b for b in bases if b != query_chars[i]])
-                query_chars[i] = alt
-        # Introduce a real 1-nt deletion at the last quarter of the sequence
-        event_pos = 3 * len(ref) // 4
-        query = ''.join(query_chars[:event_pos]) + ''.join(query_chars[event_pos + 1:])
-
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='fwd', protein='Fwd',
-            start=0, end=len(ref), strand='+', codon_start=0,
-            nt_sequence=ref, aa_sequence='',
-        )
-        matches = match_query_to_features(query, [feature])
-        assert len(matches) == 1
-
-        variants, gaps = fasta_to_vcf(query, [matches[0]])
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-        frameshifts = [a for a in annotations if a.consequence == 'frameshift']
-        assert len(frameshifts) >= 1, (
-            f'Expected at least 1 frameshift on divergent sequence with real '
-            f'1-nt deletion, got {len(frameshifts)}: '
-            f'{[(a.codon_pos, a.ref_aa, a.alt_aa) for a in frameshifts]}'
-        )
-
-    # ── Divergent sequences with a real 3-nt codon deletion ──
-
-    def test_divergent_sequence_real_codon_deletion_detected(self) -> None:
-        """~85% identity + real 3-nt deletion must produce a deletion with O1=6."""
-        ref = self._build_long_coding_reference()
-        rng = random.Random(99)
-        bases = 'ACGT'
-        query_chars = list(ref)
-        for i in range(len(query_chars)):
-            if rng.random() < 0.15:
-                alt = rng.choice([b for b in bases if b != query_chars[i]])
-                query_chars[i] = alt
-                alt = rng.choice([b for b in bases if b != query_chars[i]])
-                query_chars[i] = alt
-        event_pos = 3 * len(ref) // 4
-        # Ensure we delete a full codon (align to codon boundary)
-        codon_aligned_pos = event_pos - (event_pos % 3)
-        query = (
-            ''.join(query_chars[:codon_aligned_pos])
-            + ''.join(query_chars[codon_aligned_pos + 3:])
-        )
-
-        feature = FeatureRecord(
-            id=1, reference_id=1, name='fwd', protein='Fwd',
-            start=0, end=len(ref), strand='+', codon_start=0,
-            nt_sequence=ref, aa_sequence='',
-        )
-        matches = match_query_to_features(query, [feature])
-        assert len(matches) == 1
-
-        variants, gaps = fasta_to_vcf(query, [matches[0]])
-        annotations = annotate_variants(variants, [feature], is_fasta_mode=True)
-        deletions = [a for a in annotations if a.consequence == 'deletion']
-        assert len(deletions) >= 1, (
-            f'Expected at least 1 deletion on divergent sequence with real '
-            f'3-nt deletion, got {len(deletions)}: '
-            f'{[(a.codon_pos, a.ref_aa, a.alt_aa) for a in deletions]}'
-        )
-
-
-class TestFastaExampleFlag:
-    """End-to-end CLI tests for ``respro fasta --example`` (Feature: db-example-fasta)."""
-
-    @pytest.fixture()
-    def fasta_db_with_example(self, fasta_db: Path) -> Path:
-        """Return a fasta_db that has a single-record example consensus FASTA stored."""
-        mutant = 'ATG' + 'GAA' + TINY_REF_SEQ[6:]  # K→E at codon 1 → resistance hit
-        example_text = f'>stored_example\n{mutant}\n'
+class TestResolveFastaAndCaching:
+    def test_resolve_caches_trims_trailing_ns_and_validates_fasta(self, fasta_db: Path, tmp_path: Path) -> None:
         conn = open_project_db(fasta_db)
-        conn.execute('UPDATE project SET example_fasta = ? WHERE id = 1', (example_text,))
+        try:
+            fa = tmp_path / 'query.fasta'
+            fa.write_text(f'>user_ref\n{TINY_REF_SEQ}NNNNNN\n')
+            name, seq, m1 = resolve_fasta_query(conn, fa)
+            assert name == 'user_ref' and seq == TINY_REF_SEQ and m1[0].feature.name == 'gag'
+            _, _, m2 = resolve_fasta_query(conn, fa)  # cache hit
+            assert len(m2) == len(m1)
+
+            for fname, text, err in (
+                ('empty.fasta', '', 'No sequences'),
+                ('multi.fasta', f'>r1\n{TINY_REF_SEQ}\n>r2\n{TINY_REF_SEQ}\n', 'single-record'),
+            ):
+                p = tmp_path / fname
+                p.write_text(text)
+                with pytest.raises(ValueError, match=err):
+                    resolve_fasta_query(conn, p)
+        finally:
+            conn.close()
+
+    def test_cached_minus_strand_partial_coverage_matches_uncached(self, tmp_path: Path) -> None:
+        feature_nt = 'ATGCAAGTCGGAAACTAA'
+        db = build_project_db(
+            tmp_path / 'minus_cache.db', name='Minus Cache',
+            references=[{'name': 'ref1', 'length': 18, 'features': [{'name': 'minus_feature', 'protein': 'Minus', 'start': 0, 'end': 18, 'strand': '-', 'codon_start': 1, 'nt_sequence': feature_nt, 'has_rules': 1}]}],
+        )
+        feat = FeatureRecord(1, 1, 'minus_feature', 'Minus', 0, 18, '-', 1, nt_sequence=feature_nt)
+        query_seq = str(Seq('NNNNN' + feature_nt[6:]).reverse_complement())
+        match = FeatureMatch(feat, 1.0, 12 / 18, 1.0, 0, len(query_seq), '-', '5I12M', cds_start=6)
+        uncached_v, uncached_g = fasta_to_vcf(query_seq, [match])
+        assert not any(len(v.alt) > len(v.ref) for v in uncached_v)
+
+        conn = open_project_db(db)
+        try:
+            csum = sequence_checksum(query_seq)
+            store_mappings(conn, csum, [match])
+            loaded = load_cached_mappings(conn, csum)
+        finally:
+            conn.close()
+        assert loaded is not None and loaded[0].cds_start == 6
+        cached_v, cached_g = fasta_to_vcf(query_seq, loaded)
+        assert sorted((v.pos, v.ref, v.alt) for v in cached_v) == sorted((v.pos, v.ref, v.alt) for v in uncached_v)
+        assert [(g.feature_name, g.codon_start, g.codon_end) for g in cached_g] == [(g.feature_name, g.codon_start, g.codon_end) for g in uncached_g]
+
+    def test_load_reference_data_returns_report_features(self, mat_peptide_db: Path, fasta_db: Path) -> None:
+        c1 = open_project_db(mat_peptide_db)
+        feats1, *_, rfeats1 = _load_reference_data(c1, 1)
+        c1.close()
+        assert [f.name for f in feats1] == ['prot'] and [f.name for f in rfeats1] == ['gag-pol', 'prot']
+
+        c2 = open_project_db(fasta_db)
+        _, *_, rfeats2 = _load_reference_data(c2, 1)
+        c2.close()
+        assert [f.name for f in rfeats2] == ['gag']
+
+
+# ── FASTA-to-VCF alignment extraction & mappy gap penalty ────────────────────
+
+class TestFastaToVcfAndMappyIndels:
+    def test_indels_iupac_ambiguity_and_n_codon_gaps(self, simple_feature: FeatureRecord) -> None:
+        # 3-nt deletion compaction
+        v, g = _variants_from_alignment('ATGAAAGCTTAA', 'ATG---GCTTAA', simple_feature, 0, 12)
+        dels = [x for x in v if len(x.ref) > len(x.alt)]
+        assert g == [] and len(dels) == 1 and (dels[0].ref, dels[0].alt) == ('GAAA', 'G')
+
+        # 2-way IUPAC splits AF over all options including ref
+        v, g = _variants_from_alignment('ATGAAAGCTTAA', 'ATGRAAGCTTAA', simple_feature, 0, 12)
+        assert g == [] and len(v) == 1 and (v[0].ref, v[0].alt, v[0].query_ref_codon) == ('A', 'G', 'RAA')
+        assert v[0].allele_freq == pytest.approx(0.5)
+
+        # Full NNN codon -> coverage gap
+        v, g = _variants_from_alignment('ATGAAAGCTTAA', 'ATGNNNGCTTAA', simple_feature, 0, 12)
+        assert v == [] and len(g) == 1 and (g[0].feature_name, g[0].codon_start, g[0].codon_end) == ('gag', 1, 1)
+
+        # Partial AAN codon -> 3 IUPAC SNPs at 1/4 each
+        v, g = _variants_from_alignment('ATGAAAGCTTAA', 'ATGAANGCTTAA', simple_feature, 0, 12)
+        assert g == [] and {x.alt for x in v} == {'C', 'G', 'T'} and all(x.allele_freq == pytest.approx(0.25) and x.query_ref_codon == 'AAN' for x in v)
+
+        # Reference-anchored insertion & deletion even with anchor SNP
+        v_ins, _ = _variants_from_alignment('ATGA-AAGCTTAA', 'ATGGTAAGCTTAA', simple_feature, 0, 12)
+        ins = [x for x in v_ins if len(x.alt) > len(x.ref)]
+        assert len(ins) == 1 and (ins[0].pos, ins[0].ref, ins[0].alt) == (3, 'A', 'AT')
+
+        v_del, _ = _variants_from_alignment('ATGAAAGCTTAA', 'ATGG--GCTTAA', simple_feature, 0, 12)
+        dels2 = [x for x in v_del if len(x.ref) > len(x.alt)]
+        assert len(dels2) == 1 and (dels2[0].pos, dels2[0].ref, dels2[0].alt) == (3, 'AAA', 'A')
+
+    def test_minus_strand_indels_and_internal_frame_snps(self) -> None:
+        f_ins = FeatureRecord(1, 1, 'rev', 'Rev', 0, 6, '-', 0, nt_sequence='CTCATC')
+        v1, g1 = _variants_from_alignment('CTC------ATC', 'CTCCCCAAAATC', f_ins, 0, 6)
+        assert g1 == [] and len(v1) == 1 and (v1[0].pos, v1[0].ref, v1[0].alt) == (2, 'T', 'TTTTGGG')
+
+        f_del = FeatureRecord(1, 1, 'rev', 'Rev', 0, 8, '-', 0, nt_sequence='CTCAAATC')
+        v2, g2 = _variants_from_alignment('CTCAAATC', 'CTC---TC', f_del, 0, 8)
+        assert g2 == [] and len(v2) == 1 and (v2[0].pos, v2[0].ref, v2[0].alt) == (1, 'ATTT', 'A')
+
+        # Minus-strand SNP assessed in internal coding direction
+        f_snp = FeatureRecord(1, 1, 'minus', 'Test', 0, 18, '-', 0, nt_sequence='ATGCAAGTCGGAAACTAA')
+        v3, _ = _variants_from_alignment('ATGCAAGTCGGAAACTAA', 'ATGAAGGTCGGAAACTAA', f_snp, 0, 18)
+        anns = annotate_variants(v3, [f_snp], is_fasta_mode=True)
+        assert any((a.codon_pos, a.ref_aa, a.alt_aa) == (1, 'Q', 'K') for a in anns)
+
+    @pytest.mark.parametrize('strand', ['+', '-'])
+    @pytest.mark.parametrize(
+        'edit_fn,expected_consequence',
+        [
+            (lambda s: s[:901] + s[902:], 'frameshift'),
+            (lambda s: s[:900] + s[903:], 'deletion'),
+            (lambda s: s[:900] + 'GCC' + s[900:], 'insertion'),
+        ],
+    )
+    def test_mappy_preserves_real_indels_both_strands(self, strand: str, edit_fn, expected_consequence: str) -> None:
+        ref = _long_coding_reference()
+        coding_query = edit_fn(ref)
+        query = coding_query if strand == '+' else str(Seq(coding_query).reverse_complement())
+        feat = FeatureRecord(1, 1, 'f', 'F', 0, len(ref), strand, 0, nt_sequence=ref)
+        matches = match_query_to_features(query, [feat])
+        assert len(matches) == 1 and matches[0].strand == strand
+        variants, gaps = fasta_to_vcf(query, [matches[0]])
+        assert gaps == []
+        anns = annotate_variants(variants, [feat], is_fasta_mode=True)
+        assert len(anns) == 1 and anns[0].consequence == expected_consequence
+
+    def test_mappy_gap_penalty_on_divergent_sequences(self) -> None:
+        ref = _long_coding_reference()
+        feat = FeatureRecord(1, 1, 'fwd', 'Fwd', 0, len(ref), '+', 0, nt_sequence=ref)
+
+        def _mutated_chars() -> list[str]:
+            rng = random.Random(99)
+            chars = list(ref)
+            for i in range(len(chars)):
+                if rng.random() < 0.15:
+                    chars[i] = rng.choice([b for b in 'ACGT' if b != chars[i]])
+            return chars
+
+        # SNP-only ~85% identity -> 0 spurious frameshifts
+        q_snp = ''.join(_mutated_chars())
+        m0 = match_query_to_features(q_snp, [feat])
+        assert len(m0) == 1 and m0[0].identity > 0.80
+        v0, _ = fasta_to_vcf(q_snp, m0)
+        assert not [a for a in annotate_variants(v0, [feat], is_fasta_mode=True) if a.consequence == 'frameshift']
+
+        # Real 1-nt frameshift and real 3-nt codon deletion still detected
+        ep = 3 * len(ref) // 4
+        cp = ep - (ep % 3)
+        for query, want in (
+            (''.join(_mutated_chars()[:ep] + _mutated_chars()[ep + 1:]), 'frameshift'),
+            (''.join(_mutated_chars()[:cp] + _mutated_chars()[cp + 3:]), 'deletion'),
+        ):
+            ms = match_query_to_features(query, [feat])
+            assert len(ms) == 1
+            vs, _ = fasta_to_vcf(query, ms)
+            assert any(a.consequence == want for a in annotate_variants(vs, [feat], is_fasta_mode=True))
+
+
+# ── End-to-end CLI tests (`vcf --ref-fasta`, `fasta`, `--example`, `--config`) ──
+
+class TestFastaAndRefFastaCli:
+    def test_vcf_ref_fasta_required_hit_exclusion_html_and_multi_ref_metadata(
+        self, fasta_db: Path, fasta_db_multi_reference: Path, tmp_path: Path,
+    ) -> None:
+        # Missing --ref-fasta fails
+        vcf = tmp_path / 's.vcf'
+        vcf.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nuser_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n')
+        r_miss = runner.invoke(app, ['vcf', '--project', str(fasta_db), '--vcf', str(vcf), '--output', str(tmp_path / 'o0')])
+        assert r_miss.exit_code != 0 and 'Missing option' in strip_ansi(r_miss.output) and '--ref-fasta' in strip_ansi(r_miss.output)
+
+        # Flanked FASTA remap detects K2E hit and excludes non-CDS variant
+        fa_flanked = tmp_path / 'flanked.fasta'
+        fa_flanked.write_text(f'>user_ref\nNNNNN{TINY_REF_SEQ}NNNNN\n')
+        vcf_hit = tmp_path / 'hit.vcf'
+        vcf_hit.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nuser_ref\t9\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500\n')
+        out_hit = tmp_path / 'out_hit'
+        r_hit = runner.invoke(app, ['vcf', '--project', str(fasta_db), '--vcf', str(vcf_hit), '--ref-fasta', str(fa_flanked), '--output', str(out_hit), '--min-af', '0.01', '--min-depth', '0'])
+        assert r_hit.exit_code == 0 and '1 total database hits' in r_hit.output
+        html_hit = (out_hit / 'hit.report.html').read_text()
+        assert TINY_REF_NAME in html_hit and 'gag' in html_hit
+
+        vcf_out = tmp_path / 'out.vcf'
+        vcf_out.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nuser_ref\t2\t.\tN\tA\t50\tPASS\tAF=0.5;DP=100\n')
+        r_out = runner.invoke(app, ['vcf', '--project', str(fasta_db), '--vcf', str(vcf_out), '--ref-fasta', str(fa_flanked), '--output', str(tmp_path / 'out_noncds'), '--min-af', '0.01', '--min-depth', '0'])
+        assert r_out.exit_code == 0 and '0 total database hits' in r_out.output
+
+        # Multi-ref DB uses matched reference metadata
+        fa_b = tmp_path / 'ref_b.fasta'
+        fa_b.write_text(f'>user_ref_b\n{_REF_B_SEQ}\n')
+        vcf_b = tmp_path / 'b.vcf'
+        vcf_b.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nuser_ref_b\t4\t.\tC\tG\t100\tPASS\tAF=0.95;DP=500\n')
+        out_b = tmp_path / 'out_b'
+        r_b = runner.invoke(app, ['vcf', '--project', str(fasta_db_multi_reference), '--vcf', str(vcf_b), '--ref-fasta', str(fa_b), '--output', str(out_b), '--min-af', '0.01', '--min-depth', '0'])
+        assert r_b.exit_code == 0
+        html_b = (out_b / 'b.report.html').read_text()
+        assert 'refB' in html_b and 'Organism B' in html_b
+
+    def test_fasta_consensus_hits_exports_mat_peptide_example_and_config(
+        self, fasta_db: Path, mat_peptide_db: Path, tmp_path: Path,
+    ) -> None:
+        mutant = 'ATG' + 'GAA' + TINY_REF_SEQ[6:]
+        fa_mut = tmp_path / 'mut.fasta'
+        fa_mut.write_text(f'>mut\n{mutant}\n')
+        fa_wt = tmp_path / 'wt.fasta'
+        fa_wt.write_text(f'>wt\n{TINY_REF_SEQ}\n')
+
+        # Mutant hit + WT no hit + multi-export (html/json/pdf)
+        r_mut = runner.invoke(app, ['fasta', '--project', str(fasta_db), '--fasta', str(fa_mut), '--output', str(tmp_path / 'o_mut')])
+        assert r_mut.exit_code == 0 and '1 total database hits' in r_mut.output
+
+        out_wt = tmp_path / 'o_wt'
+        r_wt = runner.invoke(app, ['fasta', '--project', str(fasta_db), '--fasta', str(fa_wt), '--output', str(out_wt), '--export', 'json', '--export', 'pdf'])
+        assert r_wt.exit_code == 0 and '0 total database hits' in r_wt.output
+        assert (out_wt / 'wt.report.html').exists() and (out_wt / 'wt.results.json').exists() and (out_wt / 'wt.report.pdf').exists()
+
+        # Mat_peptide parent CDS rendered in genome overview SVG
+        out_mp = tmp_path / 'o_mp'
+        r_mp = runner.invoke(app, ['fasta', '--project', str(mat_peptide_db), '--fasta', str(fa_mut), '--output', str(out_mp)])
+        assert r_mp.exit_code == 0
+        m = re.search(r'data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)', (out_mp / 'mut.report.html').read_text())
+        assert m is not None and 'gag-pol' in base64.b64decode(m.group(1)).decode('utf-8')
+
+        # --example errors when absent, then works and rejects conflicting/missing flags when present
+        r_no_ex = runner.invoke(app, ['fasta', '--project', str(fasta_db), '--example', '--output', str(tmp_path / 'o_noex')])
+        assert r_no_ex.exit_code != 0 and 'example' in strip_ansi(r_no_ex.output).lower()
+
+        conn = open_project_db(fasta_db)
+        conn.execute('UPDATE project SET example_fasta = ? WHERE id = 1', (f'>stored_example\n{mutant}\n',))
         conn.commit()
         conn.close()
-        return fasta_db
+        r_ex = runner.invoke(app, ['fasta', '--project', str(fasta_db), '--example', '--output', str(tmp_path / 'o_ex')])
+        assert r_ex.exit_code == 0 and '1 total database hits' in r_ex.output
+        assert runner.invoke(app, ['fasta', '--project', str(fasta_db), '--fasta', str(fa_wt), '--example', '--output', str(tmp_path / 'o_both')]).exit_code != 0
+        assert runner.invoke(app, ['fasta', '--project', str(fasta_db), '--output', str(tmp_path / 'o_none')]).exit_code != 0
 
-    def test_example_profiles_stored_fasta(
-        self, fasta_db_with_example: Path, tmp_path: Path,
-    ) -> None:
-        """``--example`` profiles the stored example and produces the same hit as ``--fasta``."""
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db_with_example),
-            '--example',
-            '--output', str(output_dir),
-        ])
+        # --config help, invalid key, valid key, and visible report AF-bin change
+        assert '--config' in strip_ansi(runner.invoke(app, ['fasta', '--help']).output)
+        bad_cfg = tmp_path / 'bad.toml'
+        bad_cfg.write_text('[codon]\nbar = 1\n', encoding='utf-8')
+        r_bad = runner.invoke(app, ['fasta', '--project', str(fasta_db), '--fasta', str(fa_wt), '--output', str(tmp_path / 'o_bad'), '--config', str(bad_cfg)])
+        assert r_bad.exit_code == 1 and 'bar' in r_bad.output and 'Traceback' not in r_bad.output
 
-        assert result.exit_code == 0, result.output
-        assert '1 total database hits' in result.output or '1 hit' in result.output
-
-    def test_example_matches_explicit_fasta_result(
-        self, fasta_db_with_example: Path, tmp_path: Path,
-    ) -> None:
-        """``--example`` and ``--fasta`` with the same sequence yield identical hit counts."""
-        mutant = 'ATG' + 'GAA' + TINY_REF_SEQ[6:]
-        fasta_path = tmp_path / 'explicit.fasta'
-        fasta_path.write_text(f'>explicit\n{mutant}\n')
-
-        out_example = tmp_path / 'out_example'
-        out_explicit = tmp_path / 'out_explicit'
-        runner = CliRunner()
-        res_example = runner.invoke(app, [
-            'fasta', '--project', str(fasta_db_with_example),
-            '--example', '--output', str(out_example),
-        ])
-        res_explicit = runner.invoke(app, [
-            'fasta', '--project', str(fasta_db_with_example),
-            '--fasta', str(fasta_path), '--output', str(out_explicit),
-        ])
-
-        assert res_example.exit_code == 0, res_example.output
-        assert res_explicit.exit_code == 0, res_explicit.output
-        assert '1 total database hits' in res_example.output
-        assert '1 total database hits' in res_explicit.output
-
-    def test_example_errors_when_db_has_no_example(self, fasta_db: Path, tmp_path: Path) -> None:
-        """``--example`` on a DB without a stored example fails with a clear message."""
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--example',
-            '--output', str(output_dir),
-        ])
-
-        assert result.exit_code != 0
-        clean = strip_ansi(result.output)
-        assert 'example' in clean.lower()
-
-    def test_example_and_fasta_are_mutually_exclusive(
-        self, fasta_db_with_example: Path, tmp_path: Path,
-    ) -> None:
-        """Providing both ``--example`` and ``--fasta`` is an error."""
-        fasta_path = tmp_path / 'extra.fasta'
-        fasta_path.write_text(f'>x\n{TINY_REF_SEQ}\n')
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db_with_example),
-            '--fasta', str(fasta_path),
-            '--example',
-            '--output', str(output_dir),
-        ])
-
-        assert result.exit_code != 0
-
-    def test_neither_example_nor_fasta_errors(
-        self, fasta_db_with_example: Path, tmp_path: Path,
-    ) -> None:
-        """Providing neither ``--example`` nor ``--fasta`` is an error."""
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db_with_example),
-            '--output', str(output_dir),
-        ])
-
-        assert result.exit_code != 0
-
-
-class TestFastaConfigFlag:
-    """Tests for the --config override flag on `respro fasta` (U3)."""
-
-    def test_help_lists_config_flag(self) -> None:
-        """`respro fasta --help` should list the --config flag."""
-        result = CliRunner().invoke(app, ['fasta', '--help'])
-        assert result.exit_code == 0
-        assert '--config' in strip_ansi(result.output)
-
-    def test_invalid_override_toml_exits_with_error_naming_bad_key(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """An override TOML with an unknown key should exit 1 naming the bad key, not traceback."""
-        override = tmp_path / 'override.toml'
-        override.write_text('[codon]\nbar = 1\n', encoding='utf-8')
-        fasta_path = tmp_path / 'consensus.fasta'
-        fasta_path.write_text(f'>consensus\n{TINY_REF_SEQ}\n')
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(tmp_path / 'out'),
-            '--config', str(override),
-        ])
-        assert result.exit_code == 1
-        assert 'bar' in result.output
-        # Should be a clean Typer error, not a Python traceback.
-        assert 'Traceback' not in result.output
-
-    def test_valid_override_toml_is_accepted(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """A valid override TOML should be accepted (exit 0)."""
-        override = tmp_path / 'override.toml'
-        override.write_text('[codon]\nmin_read_mapping_quality = 30\n', encoding='utf-8')
-        fasta_path = tmp_path / 'consensus.fasta'
-        fasta_path.write_text(f'>consensus\n{TINY_REF_SEQ}\n')
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(tmp_path / 'out'),
-            '--config', str(override),
-        ])
-        assert result.exit_code == 0, result.output
-
-    def test_override_changes_visible_report_value(
-        self, fasta_db: Path, tmp_path: Path,
-    ) -> None:
-        """An override [af_bins_fasta] high = [0.8, 1.0] surfaces as 80% in the
-        rendered report's AF-bin legend (end-to-end U6 acceptance)."""
-        mutant = 'ATG' + 'GAA' + TINY_REF_SEQ[6:]  # K→E at codon 1 → resistance hit
-        fasta_path = tmp_path / 'consensus.fasta'
-        fasta_path.write_text(f'>consensus\n{mutant}\n')
-        override = tmp_path / 'override.toml'
-        override.write_text(
-            '[af_bins_fasta]\nhigh = [0.8, 1.0]\nintermediate = [0.35, 0.8]\nlow = [0.01, 0.34]\n',
-            encoding='utf-8',
-        )
-        output_dir = tmp_path / 'out'
-        result = CliRunner().invoke(app, [
-            'fasta',
-            '--project', str(fasta_db),
-            '--fasta', str(fasta_path),
-            '--output', str(output_dir),
-            '--config', str(override),
-        ])
-        assert result.exit_code == 0, result.output
-        html = next(output_dir.glob('*.html')).read_text()
-        assert '&ge;80&nbsp;%' in html
-        assert '&ge;75&nbsp;%' not in html
+        good_cfg = tmp_path / 'good.toml'
+        good_cfg.write_text('[codon]\nmin_read_mapping_quality = 30\n[af_bins_fasta]\nhigh = [0.8, 1.0]\nintermediate = [0.35, 0.8]\nlow = [0.01, 0.34]\n', encoding='utf-8')
+        out_cfg = tmp_path / 'o_cfg'
+        r_cfg = runner.invoke(app, ['fasta', '--project', str(fasta_db), '--fasta', str(fa_mut), '--output', str(out_cfg), '--config', str(good_cfg)])
+        assert r_cfg.exit_code == 0
+        html_cfg = next(out_cfg.glob('*.html')).read_text()
+        assert '&ge;80&nbsp;%' in html_cfg and '&ge;75&nbsp;%' not in html_cfg
