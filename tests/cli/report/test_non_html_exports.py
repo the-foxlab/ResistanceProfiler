@@ -1,0 +1,181 @@
+"""Tests for respro.report.non_html_exports (PDF template/drug rows/summary helpers and JSON export)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from jinja2 import BaseLoader, Environment
+
+from respro.db.models import ProfilingResult, Publication
+from respro.report.html.main import build_report_context
+from respro.report.non_html_exports import (
+    _build_pdf_drug_rows,
+    _build_pdf_summary_context,
+    _condense_pdf_narrative,
+    _load_pdf_template_text,
+    export_results,
+)
+from tests.conftest import make_profiling_result
+from tests.helpers.models import make_annotation, make_feature, make_match, make_rule, make_variant
+
+
+def _alg_conn(*configs: dict) -> sqlite3.Connection:
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        'CREATE TABLE interpretation_algorithm '
+        '(id INTEGER PRIMARY KEY AUTOINCREMENT, algorithm_name TEXT, config_json TEXT)'
+    )
+    for cfg in configs:
+        conn.execute(
+            'INSERT INTO interpretation_algorithm (algorithm_name, config_json) VALUES (?, ?)',
+            (cfg.get('name', 'drug_interpretation'), json.dumps(cfg)),
+        )
+    conn.commit()
+    return conn
+
+
+def _sample_result() -> ProfilingResult:
+    feat = make_feature(name='gag', protein='Gag')
+    rule = make_rule(
+        reference_identifier='tiny_ref', position=2, ic50='>10x',
+        publications=[Publication(id=1, doi='', title='', pubmed_id='12345', raw_input='PMID:12345')],
+    )
+    ann = make_annotation(
+        make_variant(chrom='ref', pos=3), feature_name='gag', codon_pos=2, af_bin='high',
+        rule_matches=[rule],
+    )
+    return make_profiling_result(
+        project_name='Test', organism='test', reference_name='ref', reference_length_nt=12000,
+        sample_name='S1', vcf_name='test.vcf', total_variants=1, variants_in_cds=1,
+        resistance_hits=1, annotations=[ann], query_sequence='ATGAAAGCTTAA',
+        feature_matches=[make_match(feat)],
+    )
+
+
+class TestPdfTemplateAndSummaryHelpers:
+    """Autoescape safety for PDF templates and PDF narrative/summary helpers."""
+
+    def test_pdf_template_escapes_user_title_and_preserves_bundled_css(self) -> None:
+        malicious = '<script>alert(1)</script>'
+        result = make_profiling_result(
+            project_name='Test', reference_name='ref', reference_length_nt=1000,
+            sample_name=malicious, vcf_name='safe.vcf',
+            total_variants=0, variants_in_cds=0, resistance_hits=0, annotations=[],
+        )
+        ctx = build_report_context(result, similarity_high=1, similarity_moderate=0)
+        env = Environment(loader=BaseLoader(), autoescape=True)
+        rendered = env.from_string(_load_pdf_template_text()).render(
+            context=ctx, print_css='.report-container { color: red; }',
+        )
+        assert malicious not in rendered
+        assert '&lt;script&gt;alert(1)&lt;/script&gt;' in rendered
+        assert '.report-container { color: red; }' in rendered
+        assert '&lt;style&gt;' not in rendered
+
+    def test_condense_narrative_and_empty_pdf_summary_context(self) -> None:
+        assert _condense_pdf_narrative('Para one.<br><br>Drugs assessed as resistant: DrugA.') == 'Para one.'
+        empty_res = ProfilingResult(project_name='p', sample_name='s', vcf_name='s.vcf')
+        pdf_ctx = _build_pdf_summary_context(
+            empty_res,
+            {'summary': {'narrative': '', 'has_narrative': False, 'drug_table': {'rows': []}}, 'is_multi_species': False},
+            None, None, None,
+        )
+        assert pdf_ctx['summary']['has_narrative'] is False
+
+
+class TestBuildPdfDrugRows:
+    """Field mapping and badge-class normalization in _build_pdf_drug_rows."""
+
+    def test_single_method_by_phenotype_normalizes_badges_and_dashes(self) -> None:
+        ann = make_annotation(
+            make_variant(chrom='ref', pos=3, depth=200), codon_pos=2, af_bin='high',
+            rule_matches=[make_rule(reference_identifier='ref', position=2)],
+        )
+        res = make_profiling_result(
+            project_name='T', reference_name='ref', reference_length_nt=1000,
+            total_variants=1, variants_in_cds=1, resistance_hits=1, annotations=[ann],
+        )
+        conn = _alg_conn({'name': 'drug_interpretation', 'method': 'by_phenotype'})
+        ctx = build_report_context(res, similarity_high=1, similarity_moderate=0, project_conn=conn)
+        row = _build_pdf_drug_rows(ctx['summary']['drug_table'])[0]
+        assert row['method_badge_classes_by_method']['by_phenotype'] == 'is-resistant'
+        assert row['ic50_display'] == '\u2014'
+        assert row['fold_ic50_display'] == '\u2014'
+
+    def test_by_ic50_picks_highest_ic50_and_exposes_value_header(self) -> None:
+        anns = [
+            make_annotation(
+                make_variant(chrom='ref', pos=3, depth=200), codon_pos=2, af_bin='high',
+                rule_matches=[make_rule(id=1, reference_identifier='ref', position=2, phenotype='unknown', ic50='6.0')],
+            ),
+            make_annotation(
+                make_variant(chrom='ref', pos=6, alt='T', allele_freq=0.9, depth=180), codon_pos=3,
+                ref_aa='A', alt_aa='V', af_bin='high',
+                rule_matches=[make_rule(id=2, reference_identifier='ref', position=3, reference='A', mutation='V', phenotype='unknown', ic50='12.0')],
+            ),
+        ]
+        res = make_profiling_result(
+            project_name='T', reference_name='ref', reference_length_nt=1000,
+            total_variants=2, variants_in_cds=2, resistance_hits=2, annotations=anns,
+        )
+        conn = _alg_conn({
+            'name': 'drug_interpretation', 'method': 'by_ic50',
+            'thresholds': {'susceptible': 0.0, 'resistant': 10.0, 'intermediate': 5.0},
+        })
+        ctx = build_report_context(res, similarity_high=1, similarity_moderate=0, project_conn=conn)
+        drug_table = ctx['summary']['drug_table']
+        row = _build_pdf_drug_rows(drug_table)[0]
+        assert row['ic50_display'] == '12'
+        assert row['fold_ic50_display'] == '\u2014'
+        ic50_label = next(ml for ml in drug_table['method_labels'] if ml['method'] == 'by_ic50')
+        assert ic50_label['value_header'] == 'Highest IC50'
+        assert ic50_label['value_field'] == 'ic50_display'
+
+    def test_multi_method_badge_classes_and_final_assessment(self) -> None:
+        ann = make_annotation(
+            make_variant(chrom='ref', pos=3, depth=200), codon_pos=2, af_bin='high',
+            rule_matches=[make_rule(reference_identifier='ref', position=2, ic50='8.0', fold_ic50='6.0')],
+        )
+        res = make_profiling_result(
+            project_name='T', reference_name='ref', reference_length_nt=1000,
+            total_variants=1, variants_in_cds=1, resistance_hits=1, annotations=[ann],
+        )
+        conn = _alg_conn(
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+            {'name': 'drug_interpretation', 'method': 'by_ic50', 'thresholds': {'susceptible': 0.0, 'resistant': 10.0, 'intermediate': 5.0}},
+        )
+        ctx = build_report_context(res, similarity_high=1, similarity_moderate=0, project_conn=conn)
+        row = _build_pdf_drug_rows(ctx['summary']['drug_table'])[0]
+        assert row['method_badge_classes_by_method'] == {
+            'by_phenotype': 'is-resistant',
+            'by_ic50': 'is-intermediate',
+        }
+        assert row['assessment_badge_class'] == 'is-resistant'
+
+
+class TestJsonExportAndCrossExportConsistency:
+    """JSON export top-level schema and consistency with HTML export."""
+
+    def test_json_export_schema_and_html_consistency(self, tmp_path: Path) -> None:
+        result = _sample_result()
+        html_path = tmp_path / 'sample.report.html'
+        outputs = export_results(
+            result, tmp_path, extra_export_formats={'json'}, output_html_path=html_path,
+        )
+        payload = json.loads(outputs['json'].read_text(encoding='utf-8'))
+        assert set(payload.keys()) == {
+            'run', 'variant_result', 'coverage_gap', 'formula_rule_hit', 'sample_classification', 'references',
+        }
+        assert isinstance(payload['run'], dict)
+        for key in ('variant_result', 'coverage_gap', 'formula_rule_hit', 'sample_classification', 'references'):
+            assert isinstance(payload[key], list)
+
+        html = html_path.read_text(encoding='utf-8')
+        assert payload['run']['sample_name'] == result.sample_name
+        assert payload['run']['reference_name'] == result.reference_name
+        assert payload['run']['sample_name'] in html
+        assert payload['run']['reference_name'] in html
+        assert str(len(payload['variant_result'])) in html
