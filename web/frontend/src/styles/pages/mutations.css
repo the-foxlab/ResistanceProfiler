@@ -22,7 +22,6 @@
   padding: 0 0.55rem;
   min-width: 0;
   min-height: 2rem;
-  box-sizing: border-box;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -31,16 +30,8 @@
   box-shadow: 0 0 0 3px var(--accent-tint);
 }
 
-.mutation-search img {
-  width: 1rem;
-  height: 1rem;
-  opacity: 0.75;
-  flex: 0 0 auto;
-}
-
 .mutation-search-input {
   border: none;
-  outline: none;
   background: transparent;
   color: var(--ink);
   font-size: var(--font-size-sm);
@@ -49,68 +40,82 @@
   min-height: 0;
   width: 100%;
   min-width: 0;
-  box-sizing: border-box;
+}
+
+.mutation-search-input:focus,
+.mutation-search-input:focus-visible {
+  outline: 2px solid transparent;
 }
 
 .mutation-search-input::placeholder {
   color: var(--muted);
 }
 
-.mutation-reset-button {
-  width: 2rem;
-  height: 2rem;
+.mutation-reset-button,
+.mutation-download-button {
   flex: 0 0 auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface-strong);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.mutation-reset-button:hover {
-  border-color: var(--line-strong);
-  background: var(--paper-soft);
+.mutation-reset-button {
+  width: 2rem;
+  height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-strong);
 }
 
-.mutation-reset-button img {
+.mutation-search-icon,
+.mutation-reset-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
+.mutation-search-icon {
+  width: 1rem;
+  height: 1rem;
+  opacity: 0.75;
+  -webkit-mask-image: url('../../assets/search.svg');
+  mask-image: url('../../assets/search.svg');
+}
+
+.mutation-reset-icon {
   width: 1.1rem;
   height: 1.1rem;
+  -webkit-mask-image: url('../../assets/reset_filter.svg');
+  mask-image: url('../../assets/reset_filter.svg');
 }
 
 .mutation-download-button {
   margin-left: 0;
-  flex: 0 0 auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface-strong);
   color: var(--ink);
   font-size: var(--font-size-sm);
   font-weight: 600;
   padding: 0 0.7rem;
   min-height: 2rem;
-  box-sizing: border-box;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
+.mutation-reset-button:hover,
 .mutation-download-button:hover {
   border-color: var(--line-strong);
   background: var(--paper-soft);
   color: var(--ink);
 }
 
-.mutation-table-wrap {
-  max-height: clamp(220px, 52vh, 460px);
-  width: 100%;
-  max-width: 100%;
+.mutation-merged-section {
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface-strong);
-  overflow: auto;
 }
 
 .mutation-merged-section + .mutation-merged-section {
@@ -119,11 +124,6 @@
   border-top: 1px solid var(--line);
 }
 
-.mutation-merged-section {
-  min-width: 0;
-}
-
-/* Quiet full-width fallback when the database has no rules of either kind. */
 .mutation-empty-state {
   padding: 0.9rem 1rem;
   border: 1px solid var(--line);
@@ -133,9 +133,7 @@
   text-align: center;
 }
 
-/* When only one table renders (single XOR combinatorial rules), stretch the
-   card to the viewport bottom and let the table wrap consume the leftover
-   height instead of leaving dead whitespace below the content. */
+/* When only one table renders, stretch the card and table to fill the viewport. */
 .mutations-single-table {
   min-height: calc(100vh - 74px - 0.8rem - 1rem);
   min-height: calc(100dvh - 74px - 0.8rem - 1rem);
@@ -151,12 +149,13 @@
 }
 
 .mutations-single-table .mutation-table-wrap {
-  /* flex-basis 0 keeps the wrap's huge scroll content out of the card's
-     intrinsic height (grid row sizing), while flex-grow then stretches it
-     to fill the viewport; overflow:auto makes the automatic minimum size 0
-     so the table scrolls inside instead of blowing up the layout. */
   flex: 1 1 0;
   max-height: none;
+}
+
+.mutation-table-wrap table {
+  width: max-content;
+  min-width: 100%;
 }
 
 .mutation-table-wrap table th,
@@ -166,9 +165,48 @@
   white-space: nowrap;
 }
 
-.mutation-table-wrap table {
-  width: max-content;
-  min-width: 100%;
+.mutation-table-wrap table th.sortable-col {
+  padding: 0;
+}
+
+.mutation-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  width: 100%;
+  padding: 0.3rem 0.6rem;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  font-size: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.mutation-sort-button:hover {
+  background: transparent;
+  color: var(--ink);
+}
+
+.mutation-sort-button:active {
+  transform: none;
+}
+
+.mutation-sort-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.mutation-sort-indicator {
+  font-size: 0.7em;
+  line-height: 1;
 }
 
 .mutation-comment-content {
@@ -176,7 +214,6 @@
 }
 
 @media (max-width: 620px) {
-
   .mutation-table-wrap {
     max-height: 50vh;
   }
@@ -201,8 +238,40 @@
   .mutation-search {
     flex: 1 1 100%;
   }
+
   .mutation-download-button,
-.mutation-reset-button {
+  .mutation-reset-button {
     min-height: var(--mobile-tap-target);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mutation-search,
+  .mutation-reset-button,
+  .mutation-download-button,
+  .mutation-sort-button {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mutation-search-icon {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+
+  .mutation-reset-icon {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
+
+  .mutation-search:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .mutation-sort-button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

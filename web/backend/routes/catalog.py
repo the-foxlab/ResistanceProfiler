@@ -1,23 +1,39 @@
-"""Catalog routes for rules, mutations, and databases."""
+"""Catalog routes for browsing rules, mutations, databases, and database comparisons."""
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from slowapi import Limiter
 
-from web.backend.models import (
-    ApiEnvelope,
-    CompareDatabasesPayload,
-)
+from web.backend.config import WEB_BACKEND_CONFIG, parse_csv_tokens
+from web.backend.errors import user_facing_error_message
+from web.backend.models import ApiEnvelope, CompareDatabasesPayload
 from web.backend.services.browse import list_databases, list_rules
 from web.backend.services.compare_databases import (
     compare_databases,
     list_database_reference_accessions,
     list_shared_references,
 )
+
+logger = logging.getLogger(__name__)
+
+_OPAQUE_ID_MAX_LEN = WEB_BACKEND_CONFIG.defaults.opaque_id_max_length
+_IDS_QUERY_MAX_LEN = 4096
+
+
+def _envelope_or_400(loader: Callable[[], dict]) -> ApiEnvelope:
+    try:
+        return ApiEnvelope(data=loader())
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=user_facing_error_message(str(exc))) from exc
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning('Catalog database access failed: %s', exc)
+        raise HTTPException(status_code=400, detail='Project database is unavailable or corrupt.') from exc
 
 
 def build_catalog_router(
@@ -26,93 +42,64 @@ def build_catalog_router(
     limiter: Limiter,
     api_rate_limit: str,
 ) -> APIRouter:
-    """Build catalog browsing routes."""
+    """Build catalog browsing and database-comparison routes."""
     router = APIRouter()
+
+    def _load_rules(database_id: str | None, reference: str | None) -> ApiEnvelope:
+        return _envelope_or_400(
+            lambda: list_rules(project_databases_dir, database_id, reference_filter=reference),
+        )
 
     @router.get('/api/rules', response_model=ApiEnvelope)
     @limiter.limit(api_rate_limit)
     def rules(
         request: Request,
-        database_id: str | None = Query(default=None),
-        reference: str | None = Query(default=None),
+        database_id: str | None = Query(default=None, max_length=_OPAQUE_ID_MAX_LEN),
+        reference: str | None = Query(default=None, max_length=_OPAQUE_ID_MAX_LEN),
     ) -> ApiEnvelope:
         del request
-        try:
-            data = list_rules(
-                project_databases_dir,
-                database_id,
-                reference_filter=reference,
-            )
-            return ApiEnvelope(data=data)
-        except (FileNotFoundError, ValueError, OSError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _load_rules(database_id, reference)
 
     @router.get('/api/mutations', response_model=ApiEnvelope)
     @limiter.limit(api_rate_limit)
     def mutations(
         request: Request,
-        database_id: str | None = Query(default=None),
-        reference: str | None = Query(default=None),
+        database_id: str | None = Query(default=None, max_length=_OPAQUE_ID_MAX_LEN),
+        reference: str | None = Query(default=None, max_length=_OPAQUE_ID_MAX_LEN),
     ) -> ApiEnvelope:
-        # Alias for /api/rules - delegates to the same handler.
-        return rules(request=request, database_id=database_id, reference=reference)
+        del request
+        return _load_rules(database_id, reference)
 
     @router.get('/api/databases', response_model=ApiEnvelope)
     @limiter.limit(api_rate_limit)
-    def databases(
-        request: Request,
-    ) -> ApiEnvelope:
+    def databases(request: Request) -> ApiEnvelope:
         del request
-        try:
-            data = list_databases(project_databases_dir)
-            return ApiEnvelope(data=data)
-        except (FileNotFoundError, ValueError, OSError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _envelope_or_400(lambda: list_databases(project_databases_dir))
 
     @router.get('/api/databases/shared-references', response_model=ApiEnvelope)
     @limiter.limit(api_rate_limit)
-    def shared_references(
-        request: Request,
-        ids: str = Query(default=''),
-    ) -> ApiEnvelope:
+    def shared_references(request: Request, ids: str = Query(default='', max_length=_IDS_QUERY_MAX_LEN)) -> ApiEnvelope:
         del request
-        database_ids = [item.strip() for item in ids.split(',') if item.strip()]
-        try:
-            data = list_shared_references(project_databases_dir, database_ids)
-            return ApiEnvelope(data={'items': data, 'count': len(data)})
-        except (FileNotFoundError, ValueError, OSError, sqlite3.Error) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        database_ids = parse_csv_tokens(ids)
+        return _envelope_or_400(
+            lambda: {'items': (items := list_shared_references(project_databases_dir, database_ids)), 'count': len(items)},
+        )
 
     @router.get('/api/databases/reference-accessions', response_model=ApiEnvelope)
     @limiter.limit(api_rate_limit)
-    def reference_accessions(
-        request: Request,
-        ids: str = Query(default=''),
-    ) -> ApiEnvelope:
-        """Return each database's reference accessions for comparability checks."""
+    def reference_accessions(request: Request, ids: str = Query(default='', max_length=_IDS_QUERY_MAX_LEN)) -> ApiEnvelope:
         del request
-        database_ids = [item.strip() for item in ids.split(',') if item.strip()]
-        try:
-            items = list_database_reference_accessions(project_databases_dir, database_ids)
-            return ApiEnvelope(data={'items': items, 'count': len(items)})
-        except (FileNotFoundError, ValueError, OSError, sqlite3.Error) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        database_ids = parse_csv_tokens(ids)
+        return _envelope_or_400(
+            lambda: {'items': (items := list_database_reference_accessions(project_databases_dir, database_ids)), 'count': len(items)},
+        )
 
     @router.post('/api/databases/compare', response_model=ApiEnvelope)
     @limiter.limit(api_rate_limit)
-    def compare_databases_route(
-        request: Request,
-        payload: CompareDatabasesPayload,
-    ) -> ApiEnvelope:
+    def compare_databases_route(request: Request, payload: CompareDatabasesPayload) -> ApiEnvelope:
         del request
-        try:
-            data = compare_databases(
-                project_databases_dir,
-                payload.database_ids,
-                payload.accession,
-            )
-            return ApiEnvelope(data=data)
-        except (FileNotFoundError, ValueError, OSError, sqlite3.Error) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _envelope_or_400(
+            lambda: compare_databases(project_databases_dir, payload.database_ids, payload.accession),
+        )
 
     return router

@@ -1,427 +1,450 @@
-"""File upload handling with validation.
-
-Validation runs in two stages for every upload type:
-
-| Stage            | FASTA                          | VCF                            | BAM              | Results JSON                             |
-|------------------|--------------------------------|--------------------------------|------------------|------------------------------------------|
-| During streaming | text/chars/line structure      | text/header/row limits         | BGZF signature   | strict incremental UTF-8, non-empty      |
-| After write      | —                              | —                              | downstream pysam | ``load_run_from_json`` schema validation |
-
-All types stream to disk with an $O(\\texttt{chunk\\_size})$ validation-state
-memory footprint; no type accumulates the full request body in memory.
-"""
+"""Incremental upload streaming and per-type validation (FASTA, VCF, BAM, results JSON)."""
 
 from __future__ import annotations
 
 import codecs
+import logging
 import os
 import tempfile
+import zlib
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import BinaryIO, Literal, Protocol
+
+import pysam
 
 from respro.db.results import load_run_from_json
 from web.backend.config import WEB_BACKEND_CONFIG
+from web.backend.startup_config import is_path_within_allowed_roots
 
-_ALLOWED_TEXT_CONTROL_BYTES = {9, 10, 13}
-_ALLOWED_FASTA_SEQUENCE_BYTES = {
-    ord('A'),
-    ord('C'),
-    ord('G'),
-    ord('T'),
-    ord('U'),
-    ord('R'),
-    ord('Y'),
-    ord('K'),
-    ord('M'),
-    ord('S'),
-    ord('W'),
-    ord('B'),
-    ord('D'),
-    ord('H'),
-    ord('V'),
-    ord('N'),
-    ord('-'),
-    ord('.'),
-    ord('*'),
+logger = logging.getLogger(__name__)
+
+UploadType = Literal['fasta', 'vcf', 'bam', 'json']
+
+# ASCII printable characters (0x20-0x7E) plus HT, LF, CR; 0x7F DEL is excluded.
+_ALLOWED_TEXT_BYTES = bytes([9, 10, 13, *range(32, 127)])
+_ALLOWED_FASTA_BYTES = b'ACGTURYKMSWBDHVN-.*'
+_CANONICAL_BASES = (b'A', b'C', b'G', b'T', b'N')
+_VCF_GZ_MAGIC = b'\x1f\x8b'
+_VCF_GZ_MAX_EXPANSION_FACTOR = 16
+
+_EXTENSIONS: dict[UploadType, str] = {
+    'fasta': '.fa',
+    'vcf': '.vcf',
+    'json': '.json',
+    'bam': '.bam',
 }
 
 
 class UploadStream(Protocol):
     """Minimal async file API required for streamed uploads."""
 
-    async def read(self, size: int = -1) -> bytes:
-        """Read up to size bytes from upload stream."""
+    async def read(self, size: int = -1) -> bytes: ...
 
 
-def _max_size_for_type(file_type: Literal['fasta', 'vcf', 'bam', 'json']) -> int:
-    defaults = WEB_BACKEND_CONFIG.defaults
-    if file_type == 'fasta':
-        return defaults.upload_max_fasta_size
-    if file_type == 'vcf':
-        return defaults.upload_max_vcf_size
-    if file_type == 'json':
-        return defaults.upload_max_json_size
-    return defaults.upload_max_bam_size
+class _StreamValidator(Protocol):
+    def feed(self, chunk: bytes) -> None: ...
+    def finalize(self) -> None: ...
 
 
-def _extension_for_type(file_type: Literal['fasta', 'vcf', 'bam', 'json']) -> str:
-    if file_type == 'fasta':
-        return '.fa'
-    if file_type == 'vcf':
-        return '.vcf'
-    if file_type == 'json':
-        return '.json'
-    return '.bam'
+def _strip_trailing_cr(line: bytes) -> bytes:
+    """Strip at most one trailing ``\\r`` (CRLF line ending) while preserving embedded ``\\r``."""
+    return line[:-1] if line.endswith(b'\r') else line
 
 
-def _validate_stream_chunk(
-    state: dict[str, object],
-    chunk: bytes,
-    file_type: Literal['fasta', 'vcf', 'bam', 'json'],
-) -> None:
-    if file_type == 'fasta':
-        _validate_text_chunk(chunk, 'FASTA')
+class _LineStreamValidator:
+    """Shared ASCII-text and line-buffering stream validator for FASTA and VCF uploads."""
+
+    label: str = ''
+
+    def __init__(self) -> None:
+        self.line_buffer = b''
+        self.line_number = 0
+        self.has_non_whitespace = False
+
+    def feed(self, chunk: bytes) -> None:
+        if chunk.translate(None, _ALLOWED_TEXT_BYTES):
+            raise ValueError(f'{self.label} file contains non-text/binary bytes')
         if chunk.strip():
-            state['has_non_whitespace'] = True
-        _process_fasta_chunk(state, chunk)
-        return
+            self.has_non_whitespace = True
+        lines = (self.line_buffer + chunk).split(b'\n')
+        self.line_buffer = lines.pop()
+        for line in lines:
+            self._validate_line(_strip_trailing_cr(line))
+        max_len = self._max_line_length()
+        if len(self.line_buffer) > max_len + 1:
+            raise ValueError(
+                f'{self.label} file contains line {self.line_number + 1} longer than {max_len} characters'
+            )
 
-    if file_type == 'vcf':
-        _validate_text_chunk(chunk, 'VCF')
-        if chunk.strip():
-            state['has_non_whitespace'] = True
-        _process_vcf_chunk(state, chunk)
-        return
+    def finalize(self) -> None:
+        if self.line_buffer:
+            self._validate_line(_strip_trailing_cr(self.line_buffer))
+            self.line_buffer = b''
+        if not self.has_non_whitespace:
+            raise ValueError(f'{self.label} file is empty')
+        self._check_complete()
 
-    if file_type == 'json':
+    def _max_line_length(self) -> int:
+        raise NotImplementedError
+
+    def _validate_line(self, raw_line: bytes) -> None:
+        raise NotImplementedError
+
+    def _check_complete(self) -> None:
+        raise NotImplementedError
+
+
+class _FastaValidator(_LineStreamValidator):
+    label = 'FASTA'
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.starts_with_header: bool | None = None
+        self.has_sequence_char = False
+
+    def _max_line_length(self) -> int:
+        return WEB_BACKEND_CONFIG.defaults.upload_max_fasta_line_length
+
+    def _validate_line(self, raw_line: bytes) -> None:
+        self.line_number += 1
+        max_len = self._max_line_length()
+        if len(raw_line) > max_len:
+            raise ValueError(f'FASTA file contains line {self.line_number} longer than {max_len} characters')
+        if b'\r' in raw_line:
+            raise ValueError('FASTA file contains non-text/binary bytes')
+
+        stripped = raw_line.strip()
+        if not stripped:
+            return
+        if self.starts_with_header is None:
+            self.starts_with_header = stripped.startswith(b'>')
+        if stripped.startswith(b'>'):
+            return
+
+        compact = stripped.replace(b' ', b'').replace(b'\t', b'').upper()
+        if compact.translate(None, _ALLOWED_FASTA_BYTES):
+            raise ValueError('FASTA file contains invalid sequence characters')
+        if not self.has_sequence_char and any(base in compact for base in _CANONICAL_BASES):
+            self.has_sequence_char = True
+
+    def _check_complete(self) -> None:
+        if not (self.starts_with_header and self.has_sequence_char):
+            raise ValueError('FASTA file does not appear to contain valid sequence data')
+
+
+class _VcfValidator(_LineStreamValidator):
+    label = 'VCF'
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.has_vcf_header = False
+        self.has_column_header = False
+        self.data_lines = 0
+
+    def _max_line_length(self) -> int:
+        return WEB_BACKEND_CONFIG.defaults.upload_max_vcf_line_length
+
+    def _validate_line(self, raw_line: bytes) -> None:
+        self.line_number += 1
+        defaults = WEB_BACKEND_CONFIG.defaults
+        if len(raw_line) > defaults.upload_max_vcf_line_length:
+            raise ValueError(
+                f'VCF file contains line {self.line_number} longer than '
+                f'{defaults.upload_max_vcf_line_length} characters'
+            )
+
+        stripped = raw_line.strip()
+        if not stripped:
+            return
+        if stripped.startswith(b'##fileformat=VCF'):
+            self.has_vcf_header = True
+            return
+        if stripped.startswith(b'#CHROM'):
+            self.has_column_header = True
+            return
+        if stripped.startswith(b'#'):
+            return
+        if not self.has_column_header:
+            raise ValueError('VCF file contains data rows before #CHROM header')
+
+        self.data_lines += 1
+        if self.data_lines > defaults.upload_max_vcf_data_lines:
+            raise ValueError(f'VCF file exceeds maximum data row count of {defaults.upload_max_vcf_data_lines}')
+
+    def _check_complete(self) -> None:
+        if not (self.has_vcf_header and self.has_column_header):
+            raise ValueError('VCF file does not appear to have valid VCF headers')
+
+
+class _JsonValidator:
+    def __init__(self) -> None:
+        self.has_non_whitespace = False
+        self.decoder = codecs.getincrementaldecoder('utf-8')()
+
+    def feed(self, chunk: bytes) -> None:
         if b'\x00' in chunk:
             raise ValueError('JSON upload must be valid UTF-8 text')
-        decoder = state['decoder']
-        assert isinstance(decoder, codecs.IncrementalDecoder)
         try:
-            decoder.decode(chunk)
+            self.decoder.decode(chunk)
         except UnicodeDecodeError as exc:
             raise ValueError('JSON upload must be valid UTF-8 text') from exc
         if chunk.strip():
-            state['has_non_whitespace'] = True
-        return
+            self.has_non_whitespace = True
 
-    bgzf_header_bytes = WEB_BACKEND_CONFIG.defaults.upload_bgzf_header_bytes
-    if len(state['first_bytes']) < bgzf_header_bytes:
-        missing = bgzf_header_bytes - len(state['first_bytes'])
-        state['first_bytes'] = state['first_bytes'] + chunk[:missing]
-
-
-def _validate_stream_complete(
-    state: dict[str, object],
-    file_type: Literal['fasta', 'vcf', 'bam', 'json'],
-) -> None:
-    if file_type == 'fasta':
-        _finalize_fasta_lines(state)
-        if not state['has_non_whitespace']:
-            raise ValueError('FASTA file is empty')
-        if not (state['starts_with_header'] or state['has_sequence_char']):
-            raise ValueError('FASTA file does not appear to contain valid sequence data')
-        return
-
-    if file_type == 'vcf':
-        _finalize_vcf_lines(state)
-        if not state['has_non_whitespace']:
-            raise ValueError('VCF file is empty')
-        has_vcf_header = bool(state['has_vcf_header'])
-        has_column_header = bool(state['has_column_header'])
-        if not (has_vcf_header and has_column_header):
-            raise ValueError('VCF file does not appear to have valid VCF headers')
-        return
-
-    if file_type == 'json':
-        decoder = state['decoder']
-        assert isinstance(decoder, codecs.IncrementalDecoder)
+    def finalize(self) -> None:
         try:
-            decoder.decode(b'', final=True)
+            self.decoder.decode(b'', final=True)
         except UnicodeDecodeError as exc:
             raise ValueError('JSON upload must be valid UTF-8 text') from exc
-        if not state['has_non_whitespace']:
+        if not self.has_non_whitespace:
             raise ValueError('JSON upload is empty')
-        return
-
-    if len(state['first_bytes']) < WEB_BACKEND_CONFIG.defaults.upload_bgzf_header_bytes:
-        raise ValueError('BAM file is too small')
-    if state['first_bytes'][:2] != b'\x1f\x8b':
-        raise ValueError('BAM file does not have valid BGZF/gzip magic signature')
-    _validate_bgzf_header(state['first_bytes'])
 
 
-def _new_stream_validation_state(file_type: Literal['fasta', 'vcf', 'bam', 'json']) -> dict[str, object]:
-    if file_type == 'fasta':
-        return {
-            'starts_with_header': None,
-            'has_non_whitespace': False,
-            'has_sequence_char': False,
-            'line_buffer': b'',
-            'line_number': 0,
-        }
-    if file_type == 'vcf':
-        return {
-            'line_buffer': b'',
-            'has_non_whitespace': False,
-            'has_vcf_header': False,
-            'has_column_header': False,
-            'line_number': 0,
-            'data_lines': 0,
-        }
-    if file_type == 'json':
-        return {
-            'has_non_whitespace': False,
-            'decoder': codecs.getincrementaldecoder('utf-8')(),
-        }
-    return {
-        'first_bytes': b'',
-    }
+class _BamValidator:
+    def __init__(self) -> None:
+        self.first_bytes = b''
+        self._magic_checked = False
 
+    def feed(self, chunk: bytes) -> None:
+        header_len = WEB_BACKEND_CONFIG.defaults.upload_bgzf_header_bytes
+        if not self._magic_checked:
+            self.first_bytes += chunk[: header_len - len(self.first_bytes)]
+            if len(self.first_bytes) >= header_len:
+                self._validate_bgzf_header(self.first_bytes)
+                self._magic_checked = True
 
-def _validate_text_chunk(chunk: bytes, label: str) -> None:
-    if b'\x00' in chunk:
-        raise ValueError(f'{label} file contains non-text/binary bytes')
+    def finalize(self) -> None:
+        if not self._magic_checked:
+            if len(self.first_bytes) < WEB_BACKEND_CONFIG.defaults.upload_bgzf_header_bytes:
+                raise ValueError('BAM file is too small')
+            self._validate_bgzf_header(self.first_bytes)
+            self._magic_checked = True
 
-    for byte in chunk:
-        if byte > 127:
-            raise ValueError(f'{label} file contains non-text/binary bytes')
-        if byte < 32 and byte not in _ALLOWED_TEXT_CONTROL_BYTES:
-            raise ValueError(f'{label} file contains non-text/binary bytes')
-
-
-def _process_fasta_chunk(state: dict[str, object], chunk: bytes) -> None:
-    combined = state['line_buffer'] + chunk
-    lines = combined.split(b'\n')
-    state['line_buffer'] = lines.pop() if lines else combined
-    for line in lines:
-        _validate_fasta_line(state, line.rstrip(b'\r'))
-
-
-def _finalize_fasta_lines(state: dict[str, object]) -> None:
-    trailing = state['line_buffer']
-    if trailing:
-        _validate_fasta_line(state, trailing.rstrip(b'\r'))
-    state['line_buffer'] = b''
-
-
-def _validate_fasta_line(state: dict[str, object], raw_line: bytes) -> None:
-    state['line_number'] = int(state['line_number']) + 1
-    line_number = int(state['line_number'])
-
-    max_fasta_line_length = WEB_BACKEND_CONFIG.defaults.upload_max_fasta_line_length
-    if len(raw_line) > max_fasta_line_length:
-        raise ValueError(
-            f'FASTA file contains line {line_number} longer than {max_fasta_line_length} characters'
+    @staticmethod
+    def _validate_bgzf_header(header: bytes) -> None:
+        invalid = (
+            header[:2] != b'\x1f\x8b'
+            or header[2] != 8
+            or (header[3] & 0x04) == 0
+            or int.from_bytes(header[10:12], 'little') < 6
+            or header[12:14] != b'BC'
+            or header[14:16] != b'\x02\x00'
+            or not (26 <= int.from_bytes(header[16:18], 'little') + 1 <= 65536)
         )
-
-    stripped = raw_line.strip()
-    if not stripped:
-        return
-
-    if state['starts_with_header'] is None:
-        state['starts_with_header'] = stripped.startswith(b'>')
-
-    if stripped.startswith(b'>'):
-        return
-
-    compact = stripped.replace(b' ', b'').replace(b'\t', b'').upper()
-    if not compact:
-        return
-    if any(byte not in _ALLOWED_FASTA_SEQUENCE_BYTES for byte in compact):
-        raise ValueError('FASTA file contains invalid sequence characters')
-    if not state['has_sequence_char'] and any(base in compact for base in (b'A', b'C', b'G', b'T', b'N')):
-        state['has_sequence_char'] = True
+        if invalid:
+            raise ValueError('BAM file does not have valid BGZF/gzip magic signature')
 
 
-def _process_vcf_chunk(state: dict[str, object], chunk: bytes) -> None:
-    combined = state['line_buffer'] + chunk
-    lines = combined.split(b'\n')
-    state['line_buffer'] = lines.pop() if lines else combined
-    for line in lines:
-        _validate_vcf_line(state, line.rstrip(b'\r'))
+class _GzipVcfStream:
+    """Stream-decompress gzip/BGZF VCF uploads into ``_VcfValidator`` and a BGZF writer."""
+
+    def __init__(
+        self,
+        *,
+        validator: _StreamValidator,
+        bgz_handle: pysam.BGZFile,
+        max_decompressed_size: int,
+    ) -> None:
+        self._validator = validator
+        self._bgz_handle = bgz_handle
+        self._max_decompressed_size = max_decompressed_size
+        self._decompressed_size = 0
+        self._decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        self._member_active = False
+
+    def _size_exceeded_error(self) -> ValueError:
+        if self._max_decompressed_size >= 1024 * 1024:
+            return ValueError(
+                f'Decompressed VCF file exceeds maximum size of {self._max_decompressed_size // (1024 * 1024)} MB'
+            )
+        return ValueError(f'Decompressed VCF file exceeds maximum size of {self._max_decompressed_size} bytes')
+
+    def feed(self, chunk: bytes) -> None:
+        pending = chunk
+        while pending:
+            self._member_active = True
+            remaining = self._max_decompressed_size - self._decompressed_size
+            try:
+                decompressed = self._decompressor.decompress(pending, max_length=remaining + 1)
+            except zlib.error as exc:
+                raise ValueError('VCF file contains invalid gzip data') from exc
+
+            if decompressed:
+                self._decompressed_size += len(decompressed)
+                if self._decompressed_size > self._max_decompressed_size:
+                    raise self._size_exceeded_error()
+                self._validator.feed(decompressed)
+                self._bgz_handle.write(decompressed)
+
+            if self._decompressor.eof:
+                pending = self._decompressor.unused_data
+                self._decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                self._member_active = False
+                continue
+
+            if self._decompressor.unconsumed_tail:
+                raise self._size_exceeded_error()
+            pending = b''
+
+    def finalize(self) -> None:
+        if self._member_active:
+            remaining = self._max_decompressed_size - self._decompressed_size
+            try:
+                tail = self._decompressor.flush(remaining + 1)
+            except zlib.error as exc:
+                raise ValueError('VCF file contains invalid gzip data') from exc
+            if tail:
+                self._decompressed_size += len(tail)
+                if self._decompressed_size > self._max_decompressed_size:
+                    raise self._size_exceeded_error()
+                self._validator.feed(tail)
+                self._bgz_handle.write(tail)
+            if not self._decompressor.eof:
+                raise ValueError('VCF file contains truncated or malformed gzip data')
+        self._validator.finalize()
 
 
-def _finalize_vcf_lines(state: dict[str, object]) -> None:
-    trailing = state['line_buffer']
-    if trailing:
-        _validate_vcf_line(state, trailing.rstrip(b'\r'))
-    state['line_buffer'] = b''
+_VALIDATORS: dict[UploadType, type[_StreamValidator]] = {
+    'fasta': _FastaValidator,
+    'vcf': _VcfValidator,
+    'json': _JsonValidator,
+    'bam': _BamValidator,
+}
 
 
-def _validate_vcf_line(state: dict[str, object], raw_line: bytes) -> None:
-    state['line_number'] = int(state['line_number']) + 1
-    line_number = int(state['line_number'])
-
-    max_vcf_line_length = WEB_BACKEND_CONFIG.defaults.upload_max_vcf_line_length
-    max_vcf_data_lines = WEB_BACKEND_CONFIG.defaults.upload_max_vcf_data_lines
-    if len(raw_line) > max_vcf_line_length:
-        raise ValueError(f'VCF file contains line {line_number} longer than {max_vcf_line_length} characters')
-
-    stripped = raw_line.strip()
-    if not stripped:
-        return
-
-    if stripped.startswith(b'##fileformat=VCF'):
-        state['has_vcf_header'] = True
-        return
-
-    if stripped.startswith(b'#CHROM'):
-        state['has_column_header'] = True
-        return
-
-    if stripped.startswith(b'#'):
-        return
-
-    if not state['has_column_header']:
-        raise ValueError('VCF file contains data rows before #CHROM header')
-
-    state['data_lines'] = int(state['data_lines']) + 1
-    if int(state['data_lines']) > max_vcf_data_lines:
-        raise ValueError(f'VCF file exceeds maximum data row count of {max_vcf_data_lines}')
+def _max_size_for_type(file_type: UploadType) -> int:
+    defaults = WEB_BACKEND_CONFIG.defaults
+    return {
+        'fasta': defaults.upload_max_fasta_size,
+        'vcf': defaults.upload_max_vcf_size,
+        'json': defaults.upload_max_json_size,
+        'bam': defaults.upload_max_bam_size,
+    }[file_type]
 
 
-def _validate_bgzf_header(first_bytes: bytes) -> None:
-    if len(first_bytes) < WEB_BACKEND_CONFIG.defaults.upload_bgzf_header_bytes:
-        raise ValueError('BAM file is too small')
+def _max_decompressed_vcf_size(max_compressed_size: int) -> int:
+    return max_compressed_size * _VCF_GZ_MAX_EXPANSION_FACTOR
 
-    compression_method = first_bytes[2]
-    flags = first_bytes[3]
-    if compression_method != 8 or (flags & 0x04) == 0:
-        raise ValueError('BAM file does not have valid BGZF/gzip magic signature')
 
-    extra_length = int.from_bytes(first_bytes[10:12], byteorder='little')
-    if extra_length < 6:
-        raise ValueError('BAM file does not have valid BGZF/gzip magic signature')
-
-    if first_bytes[12:14] != b'BC' or first_bytes[14:16] != b'\x02\x00':
-        raise ValueError('BAM file does not have valid BGZF/gzip magic signature')
-
-    block_size = int.from_bytes(first_bytes[16:18], byteorder='little') + 1
-    if block_size < 26 or block_size > 65536:
-        raise ValueError('BAM file does not have valid BGZF/gzip magic signature')
+def _size_limit_error(file_type: UploadType, max_size: int) -> ValueError:
+    if file_type == 'bam':
+        return ValueError(f'BAM file exceeds maximum size of {max_size // (1024 * 1024 * 1024)} GB')
+    return ValueError(f'{file_type.upper()} file exceeds maximum size of {max_size // (1024 * 1024)} MB')
 
 
 async def save_upload_stream(
     upload_file: UploadStream,
-    file_type: Literal['fasta', 'vcf', 'bam', 'json'],
+    file_type: UploadType,
     upload_dir: Path,
     *,
     chunk_size: int | None = None,
 ) -> tuple[Path, int]:
-    """
-    Validate and save uploaded content incrementally.
-
-    :param upload_file: async upload stream object
-    :param file_type: 'fasta', 'vcf', or 'bam'
-    :param upload_dir: directory to save uploads to
-    :param chunk_size: bytes per read operation
-    :return: saved path and total size in bytes
-    :raises ValueError: if file validation fails
-    """
+    """Validate and persist an async upload stream into *upload_dir*, returning ``(path, size_bytes)``."""
     effective_chunk_size = chunk_size or WEB_BACKEND_CONFIG.defaults.upload_chunk_size
     max_size = _max_size_for_type(file_type)
-    validation_state = _new_stream_validation_state(file_type)
+    validator = _VALIDATORS[file_type]()
 
     upload_dir.mkdir(parents=True, exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(suffix=_extension_for_type(file_type), dir=str(upload_dir))
-
+    temp_path: Path | None = None
+    handle: BinaryIO | None = None
+    bgz_handle: pysam.BGZFile | None = None
     total_size = 0
+
+    async def _pump_chunks(sink: Callable[[bytes], None]) -> None:
+        nonlocal total_size
+        while chunk := await upload_file.read(effective_chunk_size):
+            total_size += len(chunk)
+            if total_size > max_size:
+                raise _size_limit_error(file_type, max_size)
+            sink(chunk)
+
     try:
-        with os.fdopen(fd, 'wb') as handle:
-            while True:
+        if file_type == 'vcf':
+            prefix = bytearray()
+            while len(prefix) < 2:
                 chunk = await upload_file.read(effective_chunk_size)
                 if not chunk:
                     break
                 total_size += len(chunk)
                 if total_size > max_size:
-                    if file_type == 'bam':
-                        raise ValueError(
-                            f'BAM file exceeds maximum size of {max_size // (1024 * 1024 * 1024)} GB'
-                        )
-                    raise ValueError(
-                        f'{file_type.upper()} file exceeds maximum size of {max_size // (1024 * 1024)} MB'
-                    )
-                _validate_stream_chunk(validation_state, chunk, file_type)
-                handle.write(chunk)
+                    raise _size_limit_error(file_type, max_size)
+                prefix.extend(chunk)
+            if len(prefix) < 2:
+                if prefix:
+                    validator.feed(bytes(prefix))
+                validator.finalize()
+                raise ValueError('VCF file does not appear to have valid VCF headers')
 
-        _validate_stream_complete(validation_state, file_type)
+            initial_bytes = bytes(prefix)
+            if initial_bytes.startswith(_VCF_GZ_MAGIC):
+                fd, temp_path_str = tempfile.mkstemp(suffix='.vcf.gz', dir=str(upload_dir))
+                temp_path = Path(temp_path_str)
+                os.close(fd)
+                bgz_handle = pysam.BGZFile(temp_path_str, 'wb', None)
+                gzip_stream = _GzipVcfStream(
+                    validator=validator,
+                    bgz_handle=bgz_handle,
+                    max_decompressed_size=_max_decompressed_vcf_size(max_size),
+                )
+                gzip_stream.feed(initial_bytes)
+                await _pump_chunks(gzip_stream.feed)
+                gzip_stream.finalize()
+            else:
+                fd, temp_path_str = tempfile.mkstemp(suffix=_EXTENSIONS[file_type], dir=str(upload_dir))
+                temp_path = Path(temp_path_str)
+                handle = os.fdopen(fd, 'wb')
+
+                def _write_validated(data: bytes) -> None:
+                    assert handle is not None
+                    validator.feed(data)
+                    handle.write(data)
+
+                _write_validated(initial_bytes)
+                await _pump_chunks(_write_validated)
+                validator.finalize()
+        else:
+            fd, temp_path_str = tempfile.mkstemp(suffix=_EXTENSIONS[file_type], dir=str(upload_dir))
+            temp_path = Path(temp_path_str)
+            handle = os.fdopen(fd, 'wb')
+
+            def _write_validated_other(data: bytes) -> None:
+                assert handle is not None
+                validator.feed(data)
+                handle.write(data)
+
+            await _pump_chunks(_write_validated_other)
+            validator.finalize()
+
+        if bgz_handle is not None:
+            active_bgz = bgz_handle
+            bgz_handle = None
+            active_bgz.close()
+        if handle is not None:
+            active_handle = handle
+            handle = None
+            active_handle.close()
+
         if file_type == 'json':
-            load_run_from_json(Path(temp_path))
-    except Exception:
-        Path(temp_path).unlink(missing_ok=True)
+            load_run_from_json(temp_path)
+    except BaseException:
+        if bgz_handle is not None:
+            try:
+                bgz_handle.close()
+            except OSError as close_exc:
+                logger.warning('Failed closing BGZF temp handle during upload cleanup: %s', close_exc)
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError as close_exc:
+                logger.warning('Failed closing upload temp handle during cleanup: %s', close_exc)
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
         raise
 
-    # Defense-in-depth: verify the resolved path stays within upload_dir
-    saved_resolved = Path(temp_path).resolve()
-    if not _is_within_root(saved_resolved, upload_dir.resolve()):
-        Path(temp_path).unlink(missing_ok=True)
+    # Defense-in-depth: confirm the created path stays confined within upload_dir.
+    if not is_path_within_allowed_roots(temp_path, (upload_dir,)):
+        temp_path.unlink(missing_ok=True)
         raise ValueError('Upload path escapes target directory')
 
-    return Path(temp_path), total_size
-
-
-def cleanup_session_files(
-    upload_paths: list[str],
-    report_paths: list[str],
-    upload_dir: Path,
-    output_dir: Path,
-) -> int:
-    """
-    Delete session-scoped uploads and generated report files.
-
-    :param upload_paths: uploaded file paths provided by the client session
-    :param report_paths: report paths provided by the client session
-    :param upload_dir: allowed uploads directory
-    :param output_dir: allowed output directory for generated reports
-    :return: number of deleted files
-    """
-    deleted_count = 0
-    deleted_count += _delete_paths(upload_paths, allowed_root=upload_dir, html_only=False)
-    deleted_count += _delete_paths(report_paths, allowed_root=output_dir, html_only=False)
-    return deleted_count
-
-
-def _delete_paths(paths: list[str], *, allowed_root: Path, html_only: bool) -> int:
-    """
-    Delete existing files under allowed root, optionally restricting to HTML files.
-    """
-    resolved_allowed_root = allowed_root.expanduser().resolve()
-    deleted_count = 0
-    for candidate_path in paths:
-        candidate = Path(candidate_path).expanduser().resolve()
-        if not _is_within_root(candidate, resolved_allowed_root):
-            continue
-        if html_only and candidate.suffix.lower() != '.html':
-            continue
-        if not candidate.is_file():
-            continue
-        candidate.unlink(missing_ok=True)
-        deleted_count += 1
-        if not html_only and candidate.suffix.lower() == '.bam':
-            deleted_count += _delete_bam_index_sidecars(candidate, resolved_allowed_root)
-    return deleted_count
-
-
-def _delete_bam_index_sidecars(bam_path: Path, allowed_root: Path) -> int:
-    """
-    Delete .bam.bai / .bai sidecar files for one BAM path when present.
-    """
-    deleted_count = 0
-    sidecars = [bam_path.with_suffix(f'{bam_path.suffix}.bai'), bam_path.with_suffix('.bai')]
-    for sidecar in sidecars:
-        if not _is_within_root(sidecar, allowed_root):
-            continue
-        if not sidecar.is_file():
-            continue
-        sidecar.unlink(missing_ok=True)
-        deleted_count += 1
-    return deleted_count
-
-
-def _is_within_root(path: Path, root: Path) -> bool:
-    """
-    Return whether path is root or contained within root.
-    """
-    return path == root or root in path.parents
+    return temp_path, total_size

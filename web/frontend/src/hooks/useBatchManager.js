@@ -1,180 +1,325 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FRONTEND_CONFIG } from '../config';
-import { apiGet, apiPostRaw, apiUpload, formatUserError, formatPathStem, downloadArtifactBundle } from '../api';
+import {
+  ApiError,
+  apiPostRaw,
+  apiUpload,
+  downloadArtifactBundle,
+  formatPathStem,
+  formatUserError,
+  isAbortError,
+  parseRetryAfter,
+} from '../api';
+import { validateVcfCutoffs } from '../utils';
+import { pollBatchJobs } from './batchPolling';
 
 export function useBatchManager({
   selectedDatabaseId,
-  addReportPath,
   addUploadedPath,
   addResultArtifactPaths,
   setSessionResults,
   setUploadProgress,
-  setStatusError,
 }) {
-  const [batchMode, setBatchMode] = useState('vcf');
+  const [batchMode, setBatchModeState] = useState('vcf');
   const [batchVcfFiles, setBatchVcfFiles] = useState([]);
   const [batchFastaFiles, setBatchFastaFiles] = useState([]);
   const [batchJsonFiles, setBatchJsonFiles] = useState([]);
   const [batchReferenceFasta, setBatchReferenceFastaState] = useState(null);
   const [batchSamples, setBatchSamples] = useState([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [isBatchPolling, setIsBatchPolling] = useState(false);
   const [isBatchDownloadBusy, setIsBatchDownloadBusy] = useState(false);
   const [batchError, setBatchError] = useState(null);
   const [batchRateLimitCooldown, setBatchRateLimitCooldown] = useState(0);
   const [batchSubmitted, setBatchSubmitted] = useState(false);
-  const [batchMaxSamples, setBatchMaxSamples] = useState(25);
+  const [batchMaxSamples, setBatchMaxSamplesState] = useState(25);
   const [sampleLimitPerMinute, setSampleLimitPerMinute] = useState(25);
-  // In-flight counter (not a boolean) so a multi-file batch upload keeps the flag
-  // true until every file in the loop has finished, gating submit against partial
-  // submissions. Owned here because the batch manager is exercised in isolation.
   const [activeBatchUploads, setActiveBatchUploads] = useState(0);
-  const beginBatchUpload = () => {
-    setActiveBatchUploads((count) => count + 1);
-  };
-  const endBatchUpload = () => {
-    setActiveBatchUploads((count) => (count > 0 ? count - 1 : 0));
-  };
   const [batchVcfCutoffs, setBatchVcfCutoffs] = useState({
     min_af: FRONTEND_CONFIG.profile.vcf.minAf,
     min_depth: FRONTEND_CONFIG.profile.vcf.minDepth,
   });
-  // The in-flight upload XHR, so a cancel can abort it mid-transfer.
-  const currentBatchUploadRef = useRef(null);
-  // True while an upload is being canceled, so the abort is not reported as an
-  // error and the multi-file loop stops. Reset at the START of every upload
-  // operation (not only at loop end): a cancel must never leak into later
-  // operations, or genuine failures there would be silently suppressed.
-  const isBatchUploadCanceledRef = useRef(false);
 
-  // Wrap apiUpload so every batch upload captures its XHR for cancellation and
-  // surfaces progress. A canceled upload aborts the XHR; the caller's catch
-  // suppresses the resulting error via isBatchUploadCanceledRef.
-  const uploadBatchFile = (path, file, onProgress) =>
-    apiUpload(path, file, onProgress, (request) => {
-      currentBatchUploadRef.current = request;
-    });
+  const generationRef = useRef(0);
+  const nextRowIdRef = useRef(0);
+  const activeUploadHandlesRef = useRef(new Set());
+  const activeUploadOpsRef = useRef(new Set());
+  const refUploadTokenRef = useRef(0);
+  const rowBamUploadTokenRef = useRef(new Map());
+  const pollAbortControllerRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const isDownloadBusyRef = useRef(false);
+  const downloadAbortControllerRef = useRef(null);
 
-  const cancelBatchUpload = () => {
-    if (currentBatchUploadRef.current) {
-      isBatchUploadCanceledRef.current = true;
-      currentBatchUploadRef.current.abort();
+  const batchModeRef = useRef(batchMode);
+  const batchVcfFilesRef = useRef(batchVcfFiles);
+  const batchFastaFilesRef = useRef(batchFastaFiles);
+  const batchJsonFilesRef = useRef(batchJsonFiles);
+  const batchReferenceFastaRef = useRef(batchReferenceFasta);
+  const batchMaxSamplesRef = useRef(batchMaxSamples);
+
+  useEffect(() => {
+    batchModeRef.current = batchMode;
+  }, [batchMode]);
+  useEffect(() => {
+    batchVcfFilesRef.current = batchVcfFiles;
+  }, [batchVcfFiles]);
+  useEffect(() => {
+    batchFastaFilesRef.current = batchFastaFiles;
+  }, [batchFastaFiles]);
+  useEffect(() => {
+    batchJsonFilesRef.current = batchJsonFiles;
+  }, [batchJsonFiles]);
+  useEffect(() => {
+    batchReferenceFastaRef.current = batchReferenceFasta;
+  }, [batchReferenceFasta]);
+  useEffect(() => {
+    batchMaxSamplesRef.current = batchMaxSamples;
+  }, [batchMaxSamples]);
+
+  const createRowId = () => `batch-row-${++nextRowIdRef.current}`;
+
+  const updateBatchVcfFiles = useCallback((updater) => {
+    batchVcfFilesRef.current = updater(batchVcfFilesRef.current);
+    setBatchVcfFiles(updater);
+  }, []);
+
+  const updateBatchFastaFiles = useCallback((updater) => {
+    batchFastaFilesRef.current = updater(batchFastaFilesRef.current);
+    setBatchFastaFiles(updater);
+  }, []);
+
+  const updateBatchJsonFiles = useCallback((updater) => {
+    batchJsonFilesRef.current = updater(batchJsonFilesRef.current);
+    setBatchJsonFiles(updater);
+  }, []);
+
+  const updateBatchReferenceFasta = useCallback((nextValue) => {
+    batchReferenceFastaRef.current = nextValue;
+    setBatchReferenceFastaState(nextValue);
+  }, []);
+
+  const setBatchMaxSamples = useCallback((nextOrUpdater) => {
+    if (typeof nextOrUpdater === 'function') {
+      batchMaxSamplesRef.current = nextOrUpdater(batchMaxSamplesRef.current);
+      setBatchMaxSamplesState(nextOrUpdater);
+      return;
+    }
+    batchMaxSamplesRef.current = nextOrUpdater;
+    setBatchMaxSamplesState(nextOrUpdater);
+  }, []);
+
+  const abortAllInFlightOps = useCallback(() => {
+    generationRef.current += 1;
+    for (const opState of activeUploadOpsRef.current) {
+      opState.canceled = true;
+    }
+    for (const handle of activeUploadHandlesRef.current) {
+      handle.canceled = true;
+      handle.request?.abort?.();
+    }
+    if (pollAbortControllerRef.current) {
+      pollAbortControllerRef.current.abort();
+      pollAbortControllerRef.current = null;
+    }
+    isDownloadBusyRef.current = false;
+    if (downloadAbortControllerRef.current) {
+      downloadAbortControllerRef.current.abort();
+      downloadAbortControllerRef.current = null;
+    }
+    refUploadTokenRef.current += 1;
+    rowBamUploadTokenRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortAllInFlightOps();
+    };
+  }, [abortAllInFlightOps]);
+
+  const hasCooldown = batchRateLimitCooldown > 0;
+  useEffect(() => {
+    if (!hasCooldown) return undefined;
+    const timer = setInterval(() => {
+      setBatchRateLimitCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasCooldown]);
+
+  const cancelBatchUpload = useCallback(() => {
+    for (const opState of activeUploadOpsRef.current) {
+      opState.canceled = true;
+    }
+    for (const handle of activeUploadHandlesRef.current) {
+      handle.canceled = true;
+      handle.request?.abort?.();
+    }
+  }, []);
+
+  // Shared single-file upload runner with per-upload cancel handle, generation guard, and cleanup.
+  const uploadOneFile = async (endpoint, labelPrefix, file, onSuccess, { opState = null } = {}) => {
+    if (opState?.canceled) return false;
+    const opGeneration = generationRef.current;
+    const handle = { request: null, canceled: false, opGeneration };
+    activeUploadHandlesRef.current.add(handle);
+    setActiveBatchUploads((count) => count + 1);
+    try {
+      setUploadProgress({ percent: 0, fileName: `${labelPrefix} - ${file.name}` });
+      const response = await apiUpload(
+        endpoint,
+        file,
+        (percent) => {
+          if (!handle.canceled && !opState?.canceled && opGeneration === generationRef.current) {
+            setUploadProgress((prev) => ({ ...prev, percent }));
+          }
+        },
+        (request) => {
+          handle.request = request;
+          if (handle.canceled || opState?.canceled || opGeneration !== generationRef.current) {
+            request.abort();
+          }
+        },
+      );
+      addUploadedPath(response.upload_id);
+      if (handle.canceled || opState?.canceled || opGeneration !== generationRef.current) {
+        return false;
+      }
+      setUploadProgress((prev) => ({ ...prev, percent: 100 }));
+      onSuccess(response, file);
+      return true;
+    } catch (error) {
+      if (
+        !handle.canceled
+        && !opState?.canceled
+        && !isAbortError(error)
+        && opGeneration === generationRef.current
+      ) {
+        setBatchError(formatUserError(error.message));
+      }
+      return false;
+    } finally {
+      handle.request = null;
+      activeUploadHandlesRef.current.delete(handle);
+      if (opGeneration === generationRef.current) {
+        setActiveBatchUploads((count) => (count > 0 ? count - 1 : 0));
+      }
     }
   };
 
-  const addBatchVcfFiles = async (files) => {
-    isBatchUploadCanceledRef.current = false;
-    const toUpload = Array.from(files).slice(0, batchMaxSamples - batchVcfFiles.length);
-    for (const file of toUpload) {
-      beginBatchUpload();
-      try {
-        setUploadProgress({
-          percent: 0,
-          fileName: `BATCH VCF - ${file.name}`,
-        });
-        const response = await uploadBatchFile('/api/upload/vcf', file, (percent) => {
-          setUploadProgress((prev) => ({
-            ...prev,
-            percent,
-          }));
-        });
-        setUploadProgress((prev) => ({ ...prev, percent: 100 }));
-        setBatchVcfFiles((prev) => [...prev, {
+  const uploadBatchFileList = async (files, { endpoint, labelPrefix, getRemainingCapacity = null, onUploaded }) => {
+    const opGeneration = generationRef.current;
+    const list = Array.from(files || []);
+    if (list.length === 0) return;
+    if (getRemainingCapacity && getRemainingCapacity() <= 0) {
+      return;
+    }
+    const opState = { canceled: false, opGeneration };
+    activeUploadOpsRef.current.add(opState);
+    try {
+      for (const file of list) {
+        if (opState.canceled || opGeneration !== generationRef.current) break;
+        if (getRemainingCapacity && getRemainingCapacity() <= 0) break;
+        await uploadOneFile(endpoint, labelPrefix, file, onUploaded, { opState });
+        if (opState.canceled || opGeneration !== generationRef.current) break;
+      }
+    } finally {
+      activeUploadOpsRef.current.delete(opState);
+    }
+  };
+
+  const addBatchVcfFiles = (files) =>
+    uploadBatchFileList(files, {
+      endpoint: '/api/upload/vcf',
+      labelPrefix: 'BATCH VCF',
+      getRemainingCapacity: () => Math.max(0, batchMaxSamplesRef.current - batchVcfFilesRef.current.length),
+      onUploaded: (response, file) => {
+        const row = {
+          rowId: createRowId(),
           uploadId: response.upload_id,
           name: file.name,
           size: file.size,
           bamId: null,
           bamName: null,
           bamSize: null,
-        }]);
-        addUploadedPath(response.upload_id);
-      } catch (error) {
-        if (!isBatchUploadCanceledRef.current) {
-          setBatchError(formatUserError(error.message));
-        }
-      } finally {
-        endBatchUpload();
-      }
-      // A cancel aborts the current XHR and must stop the remaining files;
-      // continuing would re-disable the submit button and upload files the
-      // user asked not to upload.
-      if (isBatchUploadCanceledRef.current) {
-        break;
-      }
-    }
-    isBatchUploadCanceledRef.current = false;
-  };
+        };
+        updateBatchVcfFiles((prev) => (prev.length >= batchMaxSamplesRef.current ? prev : [...prev, row]));
+      },
+    });
 
-  // ── Per-sample BAM ─────────────────────────────────────────────────
-  // Multi-select BAM upload auto-pairs each BAM to the VCF row whose filename stem matches
-  // (case-insensitive). Unmatched BAMs and collisions (stem matches an already-paired row) are
-  // reported back to the caller rather than silently dropped or overwritten, so the UI can prompt
-  // the user to resolve them with the per-row attach control.
+  const addBatchFastaFiles = (files) =>
+    uploadBatchFileList(files, {
+      endpoint: '/api/upload/fasta',
+      labelPrefix: 'BATCH FASTA',
+      getRemainingCapacity: () => Math.max(0, batchMaxSamplesRef.current - batchFastaFilesRef.current.length),
+      onUploaded: (response, file) => {
+        const row = {
+          rowId: createRowId(),
+          uploadId: response.upload_id,
+          name: file.name,
+          size: file.size,
+        };
+        updateBatchFastaFiles((prev) => (prev.length >= batchMaxSamplesRef.current ? prev : [...prev, row]));
+      },
+    });
 
+  const addBatchJsonFiles = (files) =>
+    uploadBatchFileList(files, {
+      endpoint: '/api/upload/json',
+      labelPrefix: 'BATCH JSON',
+      getRemainingCapacity: () => Math.max(0, batchMaxSamplesRef.current - batchJsonFilesRef.current.length),
+      onUploaded: (response, file) => {
+        const row = {
+          rowId: createRowId(),
+          uploadId: response.upload_id,
+          name: file.name,
+          size: file.size,
+        };
+        updateBatchJsonFiles((prev) => (prev.length >= batchMaxSamplesRef.current ? prev : [...prev, row]));
+      },
+    });
+
+  // Auto-pair uploaded BAMs to VCF rows by immutable rowId and case-insensitive filename stem.
   const addBatchBamFiles = async (files) => {
-    isBatchUploadCanceledRef.current = false;
-    const toUpload = Array.from(files);
+    const opGeneration = generationRef.current;
     const paired = [];
     const unmatched = [];
     const collisions = [];
-    // Track VCF-row indices claimed during this call. We cannot read pairings back from
-    // ``batchVcfFiles`` here: the closure snapshot is not updated by the ``setBatchVcfFiles``
-    // calls made by earlier loop iterations within the same call, so a second BAM whose stem
-    // matches an already-paired row would otherwise miss the first pairing and silently
-    // overwrite it. This local set sees claims made earlier in the same call synchronously.
-    const claimedIndices = new Set();
-    for (const file of toUpload) {
-      beginBatchUpload();
-      try {
-        setUploadProgress({
-          percent: 0,
-          fileName: `BATCH BAM - ${file.name}`,
-        });
-        const response = await uploadBatchFile('/api/upload/bam', file, (percent) => {
-          setUploadProgress((prev) => ({
-            ...prev,
-            percent,
-          }));
-        });
-        setUploadProgress((prev) => ({ ...prev, percent: 100 }));
-        addUploadedPath(response.upload_id);
+    const claimedRowIds = new Set();
 
+    await uploadBatchFileList(files, {
+      endpoint: '/api/upload/bam',
+      labelPrefix: 'BATCH BAM',
+      onUploaded: (response, file) => {
         const bamStem = formatPathStem(file.name).toLowerCase();
-        const matchIndex = batchVcfFiles.findIndex(
+        const targetRow = batchVcfFilesRef.current.find(
           (entry) => formatPathStem(entry.name).toLowerCase() === bamStem,
         );
-        if (matchIndex === -1) {
+        if (!targetRow) {
           unmatched.push(file.name);
-          continue;
+          return;
         }
-        // Collision = the row already has a BAM (from a prior call) OR was claimed earlier in
-        // this same multi-select call. Either way, do not overwrite the existing pairing.
-        if (batchVcfFiles[matchIndex].bamId || claimedIndices.has(matchIndex)) {
+        if (targetRow.bamId || claimedRowIds.has(targetRow.rowId)) {
           collisions.push(file.name);
-          continue;
+          return;
         }
-        claimedIndices.add(matchIndex);
-        setBatchVcfFiles((prev) => prev.map((entry, i) => (
-          i === matchIndex
-            ? { ...entry, bamId: response.upload_id, bamName: file.name, bamSize: file.size }
-            : entry
-        )));
+        claimedRowIds.add(targetRow.rowId);
+        updateBatchVcfFiles((prev) =>
+          prev.map((entry) =>
+            entry.rowId === targetRow.rowId && !entry.bamId
+              ? { ...entry, bamId: response.upload_id, bamName: file.name, bamSize: file.size }
+              : entry,
+          ),
+        );
         paired.push(file.name);
-      } catch (error) {
-        if (!isBatchUploadCanceledRef.current) {
-          setBatchError(formatUserError(error.message));
-        }
-      } finally {
-        endBatchUpload();
-      }
-      // A cancel aborts the current XHR and must stop the remaining files.
-      if (isBatchUploadCanceledRef.current) {
-        break;
-      }
+      },
+    });
+
+    if (opGeneration !== generationRef.current) {
+      return { paired, unmatched, collisions };
     }
-    // Report only the cases that need user action (unmatched / collisions). Successful pairings
-    // are visible in the per-row table, so we do not narrate them. This mirrors how upload
-    // errors are surfaced (batchError near the Analyze button) rather than inline next to the
-    // BAM input, keeping reporting consistent.
+
     if (unmatched.length > 0 || collisions.length > 0) {
       const parts = [];
       if (unmatched.length > 0) {
@@ -188,287 +333,187 @@ export function useBatchManager({
     return { paired, unmatched, collisions };
   };
 
-  const attachBatchBam = async (vcfIndex, file) => {
-    isBatchUploadCanceledRef.current = false;
-    beginBatchUpload();
-    try {
-      setUploadProgress({
-        percent: 0,
-        fileName: `BATCH BAM - ${file.name}`,
-      });
-      const response = await uploadBatchFile('/api/upload/bam', file, (percent) => {
-        setUploadProgress((prev) => ({
-          ...prev,
-          percent,
-        }));
-      });
-      setUploadProgress((prev) => ({ ...prev, percent: 100 }));
-      addUploadedPath(response.upload_id);
-      // Uploading a new BAM overwrites any existing BAM on this row — no separate remove step.
-      setBatchVcfFiles((prev) => prev.map((entry, i) => (
-        i === vcfIndex
-          ? { ...entry, bamId: response.upload_id, bamName: file.name, bamSize: file.size }
-          : entry
-      )));
-    } catch (error) {
-      if (!isBatchUploadCanceledRef.current) {
-        setBatchError(formatUserError(error.message));
-      }
-    } finally {
-      endBatchUpload();
-    }
-  };
+  const attachBatchBam = async (rowId, file) => {
+    const opGeneration = generationRef.current;
+    const token = (rowBamUploadTokenRef.current.get(rowId) || 0) + 1;
+    rowBamUploadTokenRef.current.set(rowId, token);
 
-  const addBatchFastaFiles = async (files) => {
-    isBatchUploadCanceledRef.current = false;
-    const toUpload = Array.from(files).slice(0, batchMaxSamples - batchFastaFiles.length);
-    for (const file of toUpload) {
-      beginBatchUpload();
-      try {
-        setUploadProgress({
-          percent: 0,
-          fileName: `BATCH FASTA - ${file.name}`,
-        });
-        const response = await uploadBatchFile('/api/upload/fasta', file, (percent) => {
-          setUploadProgress((prev) => ({
-            ...prev,
-            percent,
-          }));
-        });
-        setUploadProgress((prev) => ({ ...prev, percent: 100 }));
-        setBatchFastaFiles((prev) => [...prev, { uploadId: response.upload_id, name: file.name, size: file.size }]);
-        addUploadedPath(response.upload_id);
-      } catch (error) {
-        if (!isBatchUploadCanceledRef.current) {
-          setBatchError(formatUserError(error.message));
-        }
-      } finally {
-        endBatchUpload();
+    await uploadOneFile('/api/upload/bam', 'BATCH BAM', file, (response) => {
+      if (opGeneration !== generationRef.current || rowBamUploadTokenRef.current.get(rowId) !== token) {
+        return;
       }
-      // A cancel aborts the current XHR and must stop the remaining files.
-      if (isBatchUploadCanceledRef.current) {
-        break;
-      }
-    }
-    isBatchUploadCanceledRef.current = false;
-  };
-
-  const addBatchJsonFiles = async (files) => {
-    isBatchUploadCanceledRef.current = false;
-    const toUpload = Array.from(files).slice(0, batchMaxSamples - batchJsonFiles.length);
-    for (const file of toUpload) {
-      beginBatchUpload();
-      try {
-        setUploadProgress({
-          percent: 0,
-          fileName: `BATCH JSON - ${file.name}`,
-        });
-        const response = await uploadBatchFile('/api/upload/json', file, (percent) => {
-          setUploadProgress((prev) => ({
-            ...prev,
-            percent,
-          }));
-        });
-        setUploadProgress((prev) => ({ ...prev, percent: 100 }));
-        setBatchJsonFiles((prev) => [...prev, { uploadId: response.upload_id, name: file.name, size: file.size }]);
-        addUploadedPath(response.upload_id);
-      } catch (error) {
-        if (!isBatchUploadCanceledRef.current) {
-          setBatchError(formatUserError(error.message));
-        }
-      } finally {
-        endBatchUpload();
-      }
-      // A cancel aborts the current XHR and must stop the remaining files.
-      if (isBatchUploadCanceledRef.current) {
-        break;
-      }
-    }
-    isBatchUploadCanceledRef.current = false;
-  };
-
-  const removeBatchFile = (index) => {
-    if (batchMode === 'vcf') {
-      setBatchVcfFiles((prev) => prev.filter((_, i) => i !== index));
-    } else if (batchMode === 'fasta') {
-      setBatchFastaFiles((prev) => prev.filter((_, i) => i !== index));
-    } else {
-      setBatchJsonFiles((prev) => prev.filter((_, i) => i !== index));
-    }
+      updateBatchVcfFiles((prev) =>
+        prev.map((entry) =>
+          entry.rowId === rowId
+            ? { ...entry, bamId: response.upload_id, bamName: file.name, bamSize: file.size }
+            : entry,
+        ),
+      );
+    });
   };
 
   const uploadBatchReferenceFasta = async (file) => {
-    isBatchUploadCanceledRef.current = false;
-    beginBatchUpload();
-    try {
-      setUploadProgress({
-        percent: 0,
-        fileName: `BATCH REF - ${file.name}`,
-      });
-      const response = await uploadBatchFile('/api/upload/fasta', file, (percent) => {
-        setUploadProgress((prev) => ({
-          ...prev,
-          percent,
-        }));
-      });
-      setUploadProgress((prev) => ({ ...prev, percent: 100 }));
-      setBatchReferenceFastaState({ uploadId: response.upload_id, name: file.name });
-      addUploadedPath(response.upload_id);
-    } catch (error) {
-      if (!isBatchUploadCanceledRef.current) {
-        setBatchError(formatUserError(error.message));
+    const opGeneration = generationRef.current;
+    const token = ++refUploadTokenRef.current;
+    await uploadOneFile('/api/upload/fasta', 'BATCH REF', file, (response) => {
+      if (opGeneration !== generationRef.current || token !== refUploadTokenRef.current) {
+        return;
       }
-    } finally {
-      endBatchUpload();
-    }
+      updateBatchReferenceFasta({ uploadId: response.upload_id, name: file.name });
+    });
   };
 
-  const pollBatchJobs = async (initialSamples) => {
-    const terminal = new Set(['succeeded', 'failed']);
-    let samples = initialSamples.map((s) => ({ ...s }));
-    for (;;) {
-      const pending = samples.filter((s) => !terminal.has(s.status));
-      if (pending.length === 0) break;
-      await new Promise((resolve) => setTimeout(resolve, FRONTEND_CONFIG.profile.jobPollIntervalMs));
-      const updated = await Promise.all(
-        pending.map(async (sample) => {
-          try {
-            const payload = await apiGet(`/api/jobs/${sample.job_id}`);
-            return {
-              ...sample,
-              status: payload.status,
-              result: payload.result || null,
-              errorMessage: payload.error ? formatUserError(payload.error) : null,
-            };
-          } catch (error) {
-            return { ...sample, errorMessage: formatUserError(error.message) };
-          }
-        })
-      );
-      samples = samples.map((s) => updated.find((u) => u.job_id === s.job_id) || s);
-      const succeededResults = samples
-        .filter((sample) => sample.status === 'succeeded' && sample.result)
-        .map((sample) => sample.result);
-      succeededResults.forEach((result) => {
-        addResultArtifactPaths(result);
-      });
-      if (succeededResults.length > 0) {
-        setSessionResults((prev) => {
-          const next = [...prev];
-          succeededResults.forEach((result) => {
-            const alreadyPresent = result.run_id
-              ? next.some((existing) => existing.run_id === result.run_id)
-              : next.some((existing) => existing.report_html_path === result.report_html_path);
-            if (!alreadyPresent) {
-              next.push(result);
-            }
-          });
-          return next;
-        });
-      }
-      setBatchSamples(
-        samples.map((s) => ({
-          job_id: s.job_id,
-          sample_name: s.sample_name,
-          status: s.status,
-          errorMessage: s.errorMessage || null,
-          report_url: s.result ? s.result.report_html_path : null,
-          reportHtmlPath: s.result ? s.result.report_html_path : null,
-          reportPdfPath: s.result ? s.result.report_pdf_path : null,
-          reportJsonPath: s.result ? s.result.report_json_path : null,
-          reportTsvPath: s.result ? s.result.report_tsv_path : null,
-          artifactIds: s.result ? s.result.artifact_ids : null,
-        }))
-      );
+  const removeBatchFile = useCallback((rowId) => {
+    const mode = batchModeRef.current;
+    const updater = mode === 'vcf'
+      ? updateBatchVcfFiles
+      : mode === 'fasta'
+        ? updateBatchFastaFiles
+        : updateBatchJsonFiles;
+    updater((prev) => prev.filter((entry) => entry.rowId !== rowId));
+  }, [updateBatchVcfFiles, updateBatchFastaFiles, updateBatchJsonFiles]);
+
+  const setBatchMode = useCallback((nextMode) => {
+    if (nextMode === batchModeRef.current) {
+      return;
     }
+    abortAllInFlightOps();
+    batchModeRef.current = nextMode;
+    setBatchModeState(nextMode);
+    setActiveBatchUploads(0);
+    setBatchSubmitting(false);
+    setIsBatchPolling(false);
+    setIsBatchDownloadBusy(false);
+    setBatchError(null);
+  }, [abortAllInFlightOps]);
+
+  const postBatchRequest = async (endpoint, body, { signal, opGeneration } = {}) => {
+    const response = await apiPostRaw(
+      endpoint,
+      body,
+      signal !== undefined ? { signal } : undefined,
+    );
+    if (signal?.aborted || (opGeneration !== undefined && opGeneration !== generationRef.current)) {
+      return null;
+    }
+    if (response.status === 429) {
+      const rawRetryAfter = typeof response.headers?.get === 'function'
+        ? response.headers.get('Retry-After')
+        : response.headers?.['Retry-After'] ?? response.headers?.['retry-after'];
+      const headerRetryAfter = parseRetryAfter(rawRetryAfter);
+      const defaultCooldown = FRONTEND_CONFIG.batch?.defaultSubmitCooldownSeconds ?? 60;
+      const cooldownSeconds = headerRetryAfter && headerRetryAfter > 0 ? headerRetryAfter : defaultCooldown;
+      setBatchRateLimitCooldown(cooldownSeconds);
+      setBatchError(`Rate limit reached. At most ${sampleLimitPerMinute} samples can be analyzed per minute.`);
+      return null;
+    }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      const detail = payload && typeof payload === 'object' ? payload.detail : undefined;
+      throw new ApiError(formatUserError(detail || `Request failed: ${response.status}`), {
+        status: response.status,
+      });
+    }
+    return response.json();
+  };
+
+  const buildBatchRequest = (mode) => {
+    if (mode === 'vcf') {
+      const refFasta = batchReferenceFastaRef.current;
+      if (!refFasta?.uploadId) {
+        throw new Error('Please upload a shared reference FASTA file.');
+      }
+      validateVcfCutoffs(batchVcfCutoffs.min_af, batchVcfCutoffs.min_depth);
+      const vcfFiles = batchVcfFilesRef.current;
+      return [
+        '/api/profile/batch/vcf',
+        {
+          vcf_ids: vcfFiles.map((f) => f.uploadId),
+          sample_names: vcfFiles.map((f) => formatPathStem(f.name)),
+          input_display_names: vcfFiles.map((f) => f.name),
+          reference_id: refFasta.uploadId,
+          db_path: selectedDatabaseId,
+          min_af: batchVcfCutoffs.min_af,
+          min_depth: batchVcfCutoffs.min_depth,
+          threads: FRONTEND_CONFIG.profile.threads,
+          bam_ids: vcfFiles.map((f) => f.bamId ?? null),
+        },
+      ];
+    }
+    if (mode === 'fasta') {
+      const fastaFiles = batchFastaFilesRef.current;
+      return [
+        '/api/profile/batch/fasta',
+        {
+          fasta_ids: fastaFiles.map((f) => f.uploadId),
+          sample_names: fastaFiles.map((f) => formatPathStem(f.name)),
+          input_display_names: fastaFiles.map((f) => f.name),
+          db_path: selectedDatabaseId,
+        },
+      ];
+    }
+    const jsonFiles = batchJsonFilesRef.current;
+    return [
+      '/api/regenerate/batch',
+      {
+        json_ids: jsonFiles.map((f) => f.uploadId),
+        sample_names: jsonFiles.map((f) => formatPathStem(f.name)),
+        input_display_names: jsonFiles.map((f) => f.name),
+        database_id: selectedDatabaseId,
+      },
+    ];
+  };
+
+  const recordBatchResults = (succeededResults) => {
+    succeededResults.forEach((result) => addResultArtifactPaths(result));
+    setSessionResults((prev) => {
+      const next = [...prev];
+      succeededResults.forEach((result) => {
+        const exists = result.run_id
+          ? next.some((item) => item.run_id === result.run_id)
+          : next.some((item) => item.report_html_path === result.report_html_path);
+        if (!exists) next.push(result);
+      });
+      return next;
+    });
   };
 
   const submitBatch = async () => {
+    const mode = batchModeRef.current;
+    const files = mode === 'vcf'
+      ? batchVcfFilesRef.current
+      : mode === 'fasta'
+        ? batchFastaFilesRef.current
+        : batchJsonFilesRef.current;
+
     setBatchError(null);
-    setBatchSubmitting(true);
-    const files = batchMode === 'vcf' ? batchVcfFiles : batchMode === 'fasta' ? batchFastaFiles : batchJsonFiles;
     if (files.length === 0) {
       setBatchError('No files uploaded.');
       setBatchSubmitting(false);
       return;
     }
+
+    const opGeneration = generationRef.current;
+    if (pollAbortControllerRef.current) {
+      pollAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    pollAbortControllerRef.current = controller;
+
+    setBatchSubmitting(true);
     try {
-      let responseData;
-      if (batchMode === 'vcf') {
-        const sampleNames = batchVcfFiles.map((file) => formatPathStem(file.name));
-        if (!Number.isFinite(batchVcfCutoffs.min_af) || batchVcfCutoffs.min_af < 0 || batchVcfCutoffs.min_af > 1) {
-          throw new Error('Frequency cutoff (min AF) must be a number between 0 and 1.');
-        }
-        if (!Number.isInteger(batchVcfCutoffs.min_depth) || batchVcfCutoffs.min_depth < 0) {
-          throw new Error('Coverage cutoff (min depth) must be an integer greater than or equal to 0.');
-        }
-        const body = {
-          vcf_ids: batchVcfFiles.map((f) => f.uploadId),
-          sample_names: sampleNames,
-          input_display_names: batchVcfFiles.map((f) => f.name),
-          reference_id: batchReferenceFasta.uploadId,
-          db_path: selectedDatabaseId,
-          min_af: batchVcfCutoffs.min_af,
-          min_depth: batchVcfCutoffs.min_depth,
-          threads: FRONTEND_CONFIG.profile.threads,
-          bam_ids: batchVcfFiles.map((f) => f.bamId ?? null),
-        };
-        const response = await apiPostRaw('/api/profile/batch/vcf', body);
-        if (response.status === 429) {
-          setBatchRateLimitCooldown(60);
-          setBatchError(`Rate limit reached. At most ${sampleLimitPerMinute} samples can be analyzed per minute.`);
-          return;
-        }
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(formatUserError(payload.detail || `Request failed: ${response.status}`));
-        }
-        responseData = await response.json();
-      } else if (batchMode === 'fasta') {
-        const sampleNames = batchFastaFiles.map((file) => formatPathStem(file.name));
-        const body = {
-          fasta_ids: batchFastaFiles.map((f) => f.uploadId),
-          sample_names: sampleNames,
-          input_display_names: batchFastaFiles.map((f) => f.name),
-          db_path: selectedDatabaseId,
-        };
-        const response = await apiPostRaw('/api/profile/batch/fasta', body);
-        if (response.status === 429) {
-          setBatchRateLimitCooldown(60);
-          setBatchError(`Rate limit reached. At most ${sampleLimitPerMinute} samples can be analyzed per minute.`);
-          return;
-        }
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(formatUserError(payload.detail || `Request failed: ${response.status}`));
-        }
-        responseData = await response.json();
-      } else {
-        // JSON regenerate batch: each results-JSON resolves its own project DB via the
-        // stored fingerprint on the backend, so no shared db_path is sent.
-        const sampleNames = batchJsonFiles.map((file) => formatPathStem(file.name));
-        const body = {
-          json_ids: batchJsonFiles.map((f) => f.uploadId),
-          sample_names: sampleNames,
-          input_display_names: batchJsonFiles.map((f) => f.name),
-          database_id: selectedDatabaseId,
-        };
-        const response = await apiPostRaw('/api/regenerate/batch', body);
-        if (response.status === 429) {
-          setBatchRateLimitCooldown(60);
-          setBatchError(`Rate limit reached. At most ${sampleLimitPerMinute} samples can be analyzed per minute.`);
-          return;
-        }
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(formatUserError(payload.detail || `Request failed: ${response.status}`));
-        }
-        responseData = await response.json();
+      const [endpoint, body] = buildBatchRequest(mode);
+      const responseData = await postBatchRequest(endpoint, body, {
+        signal: controller.signal,
+        opGeneration,
+      });
+      if (!responseData || opGeneration !== generationRef.current || controller.signal.aborted) {
+        return;
       }
-      const initialSamples = responseData.samples.map((s) => ({
-        ...s,
+
+      const initialSamples = responseData.samples.map((sample) => ({
+        ...sample,
         errorMessage: null,
-        report_url: null,
         reportHtmlPath: null,
         reportPdfPath: null,
         reportJsonPath: null,
@@ -477,47 +522,117 @@ export function useBatchManager({
       }));
       setBatchSamples(initialSamples);
       setBatchSubmitted(true);
-      // The batch has been analyzed: clear the upload overview (files) but keep
-      // the analysis results in batchSamples. The uploaded files are no longer
-      // needed once they are being analyzed.
-      setBatchVcfFiles([]);
-      setBatchFastaFiles([]);
-      setBatchJsonFiles([]);
-      setBatchReferenceFastaState(null);
-      await pollBatchJobs(initialSamples);
+      updateBatchVcfFiles(() => []);
+      updateBatchFastaFiles(() => []);
+      updateBatchJsonFiles(() => []);
+      updateBatchReferenceFasta(null);
+      setIsBatchPolling(true);
+
+      await pollBatchJobs({
+        initialSamples,
+        signal: controller.signal,
+        onSamplesChange: (nextSamples) => {
+          if (opGeneration === generationRef.current) {
+            setBatchSamples(nextSamples);
+          }
+        },
+        onSucceededResults: (results) => {
+          if (opGeneration === generationRef.current) {
+            recordBatchResults(results);
+          }
+        },
+        onRateLimit: (seconds) => {
+          if (opGeneration === generationRef.current) {
+            setBatchRateLimitCooldown(seconds);
+          }
+        },
+        onError: (message) => {
+          if (opGeneration === generationRef.current) {
+            setBatchError(message);
+          }
+        },
+      });
     } catch (error) {
-      setBatchError(formatUserError(error.message));
+      if (!isAbortError(error) && !controller.signal.aborted && opGeneration === generationRef.current) {
+        setBatchError(formatUserError(error.message));
+      }
     } finally {
-      setBatchSubmitting(false);
+      const isCurrentController = pollAbortControllerRef.current === controller;
+      if (isCurrentController) {
+        pollAbortControllerRef.current = null;
+      }
+      if (isCurrentController && opGeneration === generationRef.current) {
+        setIsBatchPolling(false);
+        setBatchSubmitting(false);
+      }
     }
   };
 
-  const resetBatch = () => {
-    setBatchVcfFiles([]);
-    setBatchFastaFiles([]);
-    setBatchJsonFiles([]);
-    setBatchReferenceFastaState(null);
-    setBatchSamples([]);
+  const stopBatchPolling = useCallback(() => {
+    generationRef.current += 1;
+    if (pollAbortControllerRef.current) {
+      pollAbortControllerRef.current.abort();
+      pollAbortControllerRef.current = null;
+    }
+    setIsBatchPolling(false);
     setBatchSubmitting(false);
+    setBatchRateLimitCooldown(0);
+  }, []);
+
+  const resetBatch = useCallback(() => {
+    abortAllInFlightOps();
+    updateBatchVcfFiles(() => []);
+    updateBatchFastaFiles(() => []);
+    updateBatchJsonFiles(() => []);
+    updateBatchReferenceFasta(null);
+    setBatchSamples([]);
+    setActiveBatchUploads(0);
+    setBatchSubmitting(false);
+    setIsBatchPolling(false);
+    setIsBatchDownloadBusy(false);
     setBatchError(null);
     setBatchRateLimitCooldown(0);
     setBatchSubmitted(false);
-  };
+  }, [abortAllInFlightOps, updateBatchVcfFiles, updateBatchFastaFiles, updateBatchJsonFiles, updateBatchReferenceFasta]);
 
   const downloadAllBatchArtifacts = async () => {
+    if (isDownloadBusyRef.current) {
+      return;
+    }
     const artifactIds = batchSamples.flatMap((sample) => sample.artifactIds || []);
     if (artifactIds.length === 0) {
       setBatchError('No completed batch artifacts are available for download.');
       return;
     }
+    const opGeneration = generationRef.current;
+    const controller = new AbortController();
+    downloadAbortControllerRef.current = controller;
+    isDownloadBusyRef.current = true;
     setBatchError(null);
     setIsBatchDownloadBusy(true);
     try {
-      await downloadArtifactBundle(artifactIds, 'respro-batch-artifacts.zip');
+      await downloadArtifactBundle(artifactIds, 'respro-batch-artifacts.zip', {
+        signal: controller.signal,
+      });
     } catch (error) {
-      setBatchError(formatUserError(error.message));
+      if (
+        !isMountedRef.current
+        || controller.signal.aborted
+        || isAbortError(error)
+        || opGeneration !== generationRef.current
+      ) {
+        return;
+      }
+      setBatchError(formatUserError(error?.message));
     } finally {
-      setIsBatchDownloadBusy(false);
+      const isCurrentController = downloadAbortControllerRef.current === controller;
+      if (isCurrentController) {
+        downloadAbortControllerRef.current = null;
+        isDownloadBusyRef.current = false;
+      }
+      if (isMountedRef.current && isCurrentController && opGeneration === generationRef.current) {
+        setIsBatchDownloadBusy(false);
+      }
     }
   };
 
@@ -531,6 +646,7 @@ export function useBatchManager({
     batchSamples,
     isBatchUploading: activeBatchUploads > 0,
     batchSubmitting,
+    isBatchPolling,
     isBatchDownloadBusy,
     batchError,
     batchRateLimitCooldown,
@@ -538,7 +654,6 @@ export function useBatchManager({
     batchSubmitted,
     batchMaxSamples,
     setBatchMaxSamples,
-    sampleLimitPerMinute,
     setSampleLimitPerMinute,
     batchVcfCutoffs,
     setBatchVcfCutoffs,
@@ -550,6 +665,7 @@ export function useBatchManager({
     removeBatchFile,
     uploadBatchReferenceFasta,
     submitBatch,
+    stopBatchPolling,
     cancelBatchUpload,
     downloadAllBatchArtifacts,
     resetBatch,

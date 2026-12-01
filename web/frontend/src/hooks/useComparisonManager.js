@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { apiPost, formatUserError } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiPost, formatUserError, isAbortError } from '../api';
+import { selectIndexedItems } from '../utils';
 
 export function useComparisonManager({
   sessionResults,
@@ -12,68 +13,125 @@ export function useComparisonManager({
   const [nonSynonymousOnly, setNonSynonymousOnly] = useState(false);
   const [dbHitsOnly, setDbHitsOnly] = useState(false);
 
-  // Derived: which database the selected comparison results share
-  const comparisonDbId = useMemo(() => {
-    const indices = [...selectedResultIndices];
-    if (indices.length === 0) return null;
-    return sessionResults[indices[0]]?.database_id || null;
-  }, [selectedResultIndices, sessionResults]);
+  const isMountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+  const abortControllerRef = useRef(null);
+  const hadCompareErrorRef = useRef(false);
+  const setStatusErrorRef = useRef(setStatusError);
+  const setSelectedResultIndicesRef = useRef(setSelectedResultIndices);
+  setStatusErrorRef.current = setStatusError;
+  setSelectedResultIndicesRef.current = setSelectedResultIndices;
 
-  // Derived: which reference the selected comparison results share
-  const comparisonRefName = useMemo(() => {
-    const indices = [...selectedResultIndices];
-    if (indices.length === 0) return null;
-    return sessionResults[indices[0]]?.reference_name || null;
-  }, [selectedResultIndices, sessionResults]);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      requestIdRef.current += 1;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
 
-  const selectAllComparable = () => {
-    if (selectedResultIndices.size === 0) return;
-    const firstIdx = [...selectedResultIndices][0];
-    const firstResult = sessionResults[firstIdx];
-    if (!firstResult) return;
-    const targetDbId = firstResult.database_id;
-    const targetRefName = firstResult.reference_name;
+  const firstSelected = useMemo(
+    () => selectIndexedItems(sessionResults, selectedResultIndices)[0] || null,
+    [selectedResultIndices, sessionResults],
+  );
+
+  const comparisonDbId = firstSelected?.database_id || null;
+  const comparisonRefName = firstSelected?.reference_name || null;
+
+  const selectAllComparable = useCallback(() => {
+    if (!firstSelected) return;
+    const targetDbId = firstSelected.database_id || '';
+    const targetRefName = firstSelected.reference_name || '';
     const allMatching = new Set();
     sessionResults.forEach((result, idx) => {
-      if (result.database_id === targetDbId && result.reference_name === targetRefName) {
+      if ((result.database_id || '') === targetDbId && (result.reference_name || '') === targetRefName) {
         allMatching.add(idx);
       }
     });
-    setSelectedResultIndices(allMatching);
-  };
+    setSelectedResultIndicesRef.current(allMatching);
+  }, [firstSelected, sessionResults]);
 
-  const fetchComparisonData = async (nonSynOnly, dbHitsOnlyOverride) => {
+  const fetchComparisonData = useCallback(async (nonSynOnly, dbHitsOnlyOverride) => {
     const effectiveNonSyn = nonSynOnly !== undefined ? nonSynOnly : nonSynonymousOnly;
     const effectiveDbHits = dbHitsOnlyOverride !== undefined ? dbHitsOnlyOverride : dbHitsOnly;
 
-    const selectedResults = [...selectedResultIndices]
-      .map((i) => sessionResults[i])
-      .filter(Boolean);
-
+    const selectedResults = selectIndexedItems(sessionResults, selectedResultIndices);
     if (selectedResults.length < 2) return;
 
-    const artifactIds = selectedResults
-      .map((r) => r.report_json_path)
-      .filter(Boolean);
-
+    const artifactIds = selectedResults.map((result) => result.report_json_path).filter(Boolean);
     if (artifactIds.length < 2) return;
+
+    const requestId = ++requestIdRef.current;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    if (hadCompareErrorRef.current) {
+      hadCompareErrorRef.current = false;
+      setStatusErrorRef.current?.('');
+    }
 
     setIsComparisonBusy(true);
     setComparisonData(null);
     try {
-      const response = await apiPost('/api/compare', { artifact_ids: artifactIds, non_synonymous_only: effectiveNonSyn, db_hits_only: effectiveDbHits });
+      const response = await apiPost(
+        '/api/compare',
+        {
+          artifact_ids: artifactIds,
+          non_synonymous_only: effectiveNonSyn,
+          db_hits_only: effectiveDbHits,
+        },
+        { signal: controller.signal },
+      );
+      if (
+        !isMountedRef.current
+        || requestId !== requestIdRef.current
+        || controller.signal.aborted
+      ) {
+        return;
+      }
       setComparisonData(response);
     } catch (error) {
-      setStatusError(formatUserError(error.message));
+      if (
+        !isMountedRef.current
+        || requestId !== requestIdRef.current
+        || controller.signal.aborted
+        || isAbortError(error)
+      ) {
+        return;
+      }
+      hadCompareErrorRef.current = true;
+      setStatusErrorRef.current?.(formatUserError(error?.message));
     } finally {
-      setIsComparisonBusy(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isMountedRef.current && requestId === requestIdRef.current) {
+        setIsComparisonBusy(false);
+      }
     }
-  };
+  }, [nonSynonymousOnly, dbHitsOnly, sessionResults, selectedResultIndices]);
 
-  const clearComparison = () => {
+  const clearComparison = useCallback(() => {
+    requestIdRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    if (hadCompareErrorRef.current) {
+      hadCompareErrorRef.current = false;
+      setStatusErrorRef.current?.('');
+    }
+    setIsComparisonBusy(false);
     setComparisonData(null);
-    setSelectedResultIndices(new Set());
-  };
+    setSelectedResultIndicesRef.current(new Set());
+  }, []);
 
   return {
     comparisonData,
