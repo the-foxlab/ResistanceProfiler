@@ -4,21 +4,13 @@ Tests for the Wikipedia REST summary client (respro.io.wikipedia).
 
 from __future__ import annotations
 
-import json
 import logging
 import urllib.error
 from unittest.mock import MagicMock, patch
 
 from respro.io.http import LookupStatus
 from respro.io.wikipedia import lookup_summary
-
-
-def _mock_response(payload: object) -> MagicMock:
-    body = json.dumps(payload).encode()
-    mock = MagicMock()
-    mock.__enter__ = MagicMock(return_value=MagicMock(read=MagicMock(return_value=body)))
-    mock.__exit__ = MagicMock(return_value=False)
-    return mock
+from tests.helpers.http import mock_json_response
 
 
 class TestLookupSummary:
@@ -27,7 +19,7 @@ class TestLookupSummary:
             'title': 'Nirsevimab',
             'extract': 'Nirsevimab is a monoclonal antibody for RSV prophylaxis.',
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = lookup_summary('Nirsevimab')
 
         assert result.status is LookupStatus.FOUND
@@ -60,15 +52,15 @@ class TestLookupSummary:
         assert any('HTTP 500' in entry.message for entry in caplog.records)
 
     def test_returns_error_when_payload_is_not_object(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response(['not', 'an', 'object'])):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(['not', 'an', 'object'])):
             assert lookup_summary('Nirsevimab').status is LookupStatus.ERROR
 
     def test_returns_not_found_when_extract_is_missing(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'title': 'Nirsevimab'})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'title': 'Nirsevimab'})):
             assert lookup_summary('Nirsevimab').status is LookupStatus.NOT_FOUND
 
     def test_returns_not_found_when_extract_is_empty(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'extract': '   '})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'extract': '   '})):
             assert lookup_summary('Nirsevimab').status is LookupStatus.NOT_FOUND
 
     def test_returns_error_on_malformed_json(self) -> None:
@@ -90,7 +82,7 @@ class TestLookupSummary:
 
         def _capture(url, timeout=None):
             captured['timeout'] = timeout
-            return _mock_response({'extract': 'text'})
+            return mock_json_response({'extract': 'text'})
 
         with patch('urllib.request.urlopen', side_effect=_capture):
             lookup_summary('Nirsevimab')
@@ -102,7 +94,7 @@ class TestLookupSummary:
 
         def _capture(url, timeout=None):
             captured['timeout'] = timeout
-            return _mock_response({'extract': 'text'})
+            return mock_json_response({'extract': 'text'})
 
         with patch('urllib.request.urlopen', side_effect=_capture):
             lookup_summary('Nirsevimab', timeout=3)
@@ -115,7 +107,7 @@ class TestLookupSummary:
 
         def _capture(url, timeout=None):
             captured['url'] = url
-            return _mock_response({'extract': 'text'})
+            return mock_json_response({'extract': 'text'})
 
         with patch('urllib.request.urlopen', side_effect=_capture):
             lookup_summary('Nirsevimab alfa')

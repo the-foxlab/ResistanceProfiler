@@ -345,10 +345,6 @@ class TestResolveFastaQueryMulti:
         assert names_first == names_second
 
 
-def _strip_ansi(text: str) -> str:
-    """Return text with ANSI escape sequences removed."""
-    import re
-    return re.sub(r'\x1b\[[0-9;]*m', '', text)
 
 
 def _build_query_records(multi_ref_db: Path, fasta_path: Path) -> list[QueryRecord]:

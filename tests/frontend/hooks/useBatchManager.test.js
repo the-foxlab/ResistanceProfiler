@@ -2,36 +2,7 @@ import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useBatchManager } from '@/hooks/useBatchManager';
-
-// Mock XMLHttpRequest used by apiUpload for BAM/VCF uploads.
-class MockXHR {
-  constructor() {
-    this.open = vi.fn();
-    this.send = vi.fn();
-    this.setRequestHeader = vi.fn();
-    this.upload = { onprogress: null };
-    this.onload = null;
-    this.onerror = null;
-    this.onabort = null;
-    this.status = 200;
-    this.responseText = '';
-  }
-
-  // A real browser fires the ``abort`` event (not ``error``) on abort.
-  abort() {
-    if (this.onabort) {
-      this.onabort({});
-    }
-  }
-
-  triggerSuccess(response) {
-    this.status = 200;
-    this.responseText = JSON.stringify(response);
-    if (this.onload) {
-      this.onload({});
-    }
-  }
-}
+import { MockXHR } from '../helpers/xhr';
 
 let mockXHRInstance;
 // Collect every XHR instance created so multi-upload tests can resolve them in order even

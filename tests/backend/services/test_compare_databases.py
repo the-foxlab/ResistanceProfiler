@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import sqlite3
-import uuid
 from pathlib import Path
 
 import pytest
 
-from respro.db.schema import create_schema
+# A rule key is (feature, position, reference, mutation, drug). The reference AA
+# distinguishes deletion/insertion anchors; drug separates rules with different
+# resistance interpretations for the same amino-acid change.
+from tests.helpers.db_factory import build_project_db
 from web.backend.services.compare_databases import (
     compare_databases,
     list_database_reference_accessions,
     list_shared_references,
 )
-
-# A rule key is (feature, position, reference, mutation, drug). The reference AA
-# distinguishes deletion/insertion anchors; drug separates rules with different
-# resistance interpretations for the same amino-acid change.
 
 
 def _build_db(
@@ -28,55 +26,13 @@ def _build_db(
     rules: list[dict],
     organism: str = '',
 ) -> Path:
-    """Create a minimal project DB with one reference and the given atomic rules.
-
-    Each rule dict: feature, position, reference, mutation, drug, phenotype,
-    ic50, fold_ic50, score, publication.
-    """
-    conn = create_schema(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        'INSERT INTO project (name, schema_version, uuid) VALUES (?, ?, ?)',
-        (name, 6, str(uuid.uuid4())),
+    """Create a minimal project DB with one reference and the given atomic rules."""
+    return build_project_db(
+        path,
+        name=name,
+        references=[{'name': f'ref_{accession}', 'accession': accession, 'organism': organism, 'length': 100}],
+        rules=rules,
     )
-    conn.execute(
-        'INSERT INTO reference (project_id, name, accession, organism, length) VALUES (?, ?, ?, ?, ?)',
-        (1, f'ref_{accession}', accession, organism, 100),
-    )
-    conn.execute(
-        'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?)',
-        (1, 'gag', 'Gag', 0, 90, '+', 'ATG' * 30),
-    )
-    drug_ids: dict[str, int] = {}
-    for rule in rules:
-        drug = rule['drug']
-        if drug not in drug_ids:
-            conn.execute(
-                'INSERT INTO drug (project_id, name) VALUES (?, ?)',
-                (1, drug),
-            )
-            drug_ids[drug] = conn.execute('SELECT last_insert_rowid() AS id').fetchone()['id']
-        conn.execute(
-            'INSERT INTO resistance_rule '
-            '(feature_id, drug_id, position, reference, mutation, phenotype, ic50, fold_ic50, score, publication) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (
-                1,
-                drug_ids[drug],
-                rule['position'],
-                rule['reference'],
-                rule['mutation'],
-                rule.get('phenotype', 'resistant'),
-                rule.get('ic50', ''),
-                rule.get('fold_ic50', ''),
-                rule.get('score', ''),
-                rule.get('publication', ''),
-            ),
-        )
-    conn.commit()
-    conn.close()
-    return path
 
 
 def _rule(feature='gag', position=1, reference='K', mutation='E', drug='DrugA', **kw) -> dict:

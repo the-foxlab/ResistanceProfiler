@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import shutil
 import threading
 import time
 from dataclasses import replace
@@ -40,7 +39,7 @@ from web.backend.services.session import (
     resolve_or_create_session,
     resolve_owned_path,
 )
-from web.backend.startup_config import StartupConfig, build_project_db_uuid_index
+from web.backend.startup_config import StartupConfig
 
 
 @pytest.fixture(autouse=True)
@@ -48,31 +47,6 @@ def _reset_session_stores_each_test() -> None:
     session_service.reset_memory_stores()
     yield
     session_service.reset_memory_stores()
-
-
-@pytest.fixture()
-def startup_config(project_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StartupConfig:
-    """Local copy of the web_api startup_config fixture (not shared via conftest)."""
-    monkeypatch.setenv('RESPRO_WEB_CORS_ORIGINS', 'http://localhost:5173')
-    data_dir = tmp_path / 'data'
-    project_databases_dir = data_dir / 'project_databases'
-    uploads_dir = data_dir / 'uploads'
-    results_dir = data_dir / 'results'
-    project_databases_dir.mkdir(parents=True, exist_ok=True)
-    uploads_dir.mkdir(parents=True, exist_ok=True)
-    results_dir.mkdir(parents=True, exist_ok=True)
-
-    bundled_project_db = project_databases_dir / project_db.name
-    shutil.copy2(project_db, bundled_project_db)
-
-    return StartupConfig(
-        project_databases_dir=project_databases_dir.resolve(),
-        uploads_dir=uploads_dir.resolve(),
-        results_dir=results_dir.resolve(),
-        data_dir=data_dir.resolve(),
-        allowed_roots=(project_databases_dir.resolve(), uploads_dir.resolve(), results_dir.resolve()),
-        project_db_uuid_index=build_project_db_uuid_index(project_databases_dir.resolve()),
-    )
 
 
 @pytest.fixture()

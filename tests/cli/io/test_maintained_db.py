@@ -8,7 +8,6 @@ import dataclasses
 import http.server
 import io
 import json
-import re
 import socketserver
 import threading
 import urllib.error
@@ -30,6 +29,7 @@ from respro.io.maintained_db import (
     list_output_files,
     validate_maintained_db_name,
 )
+from tests.helpers.cli import strip_ansi
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -133,9 +133,6 @@ _GENBANK_CONTENT = b'LOCUS       X04770    1000 bp    DNA     linear   VRL 01-JA
 runner = CliRunner()
 
 
-def _strip_ansi(text: str) -> str:
-    """Return text with ANSI escape sequences removed."""
-    return re.sub(r'\x1b\[[0-9;]*m', '', text)
 
 
 # ── list_maintained_databases ─────────────────────────────────────────────────
@@ -363,7 +360,7 @@ class TestResproVersionCompatibility:
         ):
             result = runner.invoke(app, ['databases', '--list'])
         assert result.exit_code != 0
-        combined = _strip_ansi(result.output + str(result.exception or ''))
+        combined = strip_ansi(result.output + str(result.exception or ''))
         assert 'incompatible' in combined
 
     def test_cli_download_command_reports_incompatible_version(self, tmp_path: Path) -> None:
@@ -379,7 +376,7 @@ class TestResproVersionCompatibility:
                 '--output', str(tmp_path / 'out.db'),
             ])
         assert result.exit_code != 0
-        combined = _strip_ansi(result.output + str(result.exception or ''))
+        combined = strip_ansi(result.output + str(result.exception or ''))
         assert 'incompatible' in combined
 
     def test_pre_release_version_satisfies_spec(self) -> None:
@@ -871,12 +868,12 @@ class TestMaintainedDbListCommand:
             ['databases', '--list', '--download', 'hsv_daehne_jaki'],
         )
         assert result.exit_code != 0
-        assert 'Use either --list or --download' in _strip_ansi(result.output + str(result.exception or ''))
+        assert 'Use either --list or --download' in strip_ansi(result.output + str(result.exception or ''))
 
     def test_requires_list_or_download(self) -> None:
         result = runner.invoke(app, ['databases'])
         assert result.exit_code != 0
-        assert 'Provide either --list or --download NAME' in _strip_ansi(result.output + str(result.exception or ''))
+        assert 'Provide either --list or --download NAME' in strip_ansi(result.output + str(result.exception or ''))
 
 
 # ── CLI: databases --download ────────────────────────────────────────────

@@ -11,7 +11,6 @@ be recovered from it.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from pathlib import Path
 
@@ -20,10 +19,7 @@ from typer.testing import CliRunner
 
 from respro.cli.main import app
 from tests.conftest import TINY_REF_SEQ
-
-
-def _strip_ansi(text: str) -> str:
-    return re.sub(r'\x1b\[[0-9;]*m', '', text)
+from tests.helpers.cli import strip_ansi
 
 
 def _add_zero_hit_drug(project_db: Path) -> None:
@@ -99,7 +95,7 @@ class TestSyncWithoutQueryCache:
             '--sync', str(project_db),
         ])
 
-        assert result.exit_code == 0, _strip_ansi(result.output)
+        assert result.exit_code == 0, strip_ansi(result.output)
         assert 'synced' in result.output.lower()
 
     def test_sync_preserves_zero_hit_drugs_with_database_label(
@@ -114,7 +110,7 @@ class TestSyncWithoutQueryCache:
             'manage', 'results', str(results_db),
             '--sync', str(project_db),
         ])
-        assert sync_result.exit_code == 0, _strip_ansi(sync_result.output)
+        assert sync_result.exit_code == 0, strip_ansi(sync_result.output)
         assert list(tmp_path.glob('*.html')) == [], 'sync must not write stray HTML into CWD'
 
         regen_dir = tmp_path / 'regen'
@@ -125,7 +121,7 @@ class TestSyncWithoutQueryCache:
             '--project', str(project_db),
             '--output', str(regen_dir),
         ])
-        assert regen_result.exit_code == 0, _strip_ansi(regen_result.output)
+        assert regen_result.exit_code == 0, strip_ansi(regen_result.output)
 
         html_files = list(regen_dir.glob('*.html'))
         assert html_files, 'regenerate must write an HTML report'

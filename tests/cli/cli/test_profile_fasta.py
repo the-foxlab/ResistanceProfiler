@@ -34,11 +34,7 @@ from respro.db.cache import load_cached_mappings, sequence_checksum, store_mappi
 from respro.db.models import FeatureMatch, FeatureRecord, FeatureSegment, VariantCall
 from respro.db.schema import create_schema, open_project_db
 from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ
-
-
-def _strip_ansi(text: str) -> str:
-    """Return text with ANSI escape sequences removed."""
-    return re.sub(r'\x1b\[[0-9;]*m', '', text)
+from tests.helpers.cli import strip_ansi
 
 # ──────────────────────────────────────────────────────────────────────
 # Fixtures
@@ -643,7 +639,7 @@ class TestProfileFastaCli:
         ])
 
         assert result.exit_code != 0
-        clean_output = _strip_ansi(result.output)
+        clean_output = strip_ansi(result.output)
         assert 'Missing option' in clean_output
         assert '--ref-fasta' in clean_output
 
@@ -1564,7 +1560,7 @@ class TestFastaExampleFlag:
         ])
 
         assert result.exit_code != 0
-        clean = _strip_ansi(result.output)
+        clean = strip_ansi(result.output)
         assert 'example' in clean.lower()
 
     def test_example_and_fasta_are_mutually_exclusive(
@@ -1605,7 +1601,7 @@ class TestFastaConfigFlag:
         """`respro fasta --help` should list the --config flag."""
         result = CliRunner().invoke(app, ['fasta', '--help'])
         assert result.exit_code == 0
-        assert '--config' in _strip_ansi(result.output)
+        assert '--config' in strip_ansi(result.output)
 
     def test_invalid_override_toml_exits_with_error_naming_bad_key(
         self, fasta_db: Path, tmp_path: Path,

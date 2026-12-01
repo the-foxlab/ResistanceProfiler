@@ -42,11 +42,7 @@ from respro.db.rules_queries import load_rules
 from respro.db.schema import create_schema, init_results_db, open_project_db, open_results_db
 from respro.report.non_html_exports import export_results
 from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ, make_profiling_result, write_genbank
-
-
-def _strip_ansi(text: str) -> str:
-    """Return text with ANSI escape sequences removed."""
-    return re.sub(r'\x1b\[[0-9;]*m', '', text)
+from tests.helpers.cli import strip_ansi
 
 
 def _init_split_project(
@@ -374,7 +370,7 @@ class TestRegenerate:
         ])
 
         assert result.exit_code != 0
-        assert '--project' in _strip_ansi(result.output)
+        assert '--project' in strip_ansi(result.output)
 
     def test_regenerate_missing_out_flag_is_an_error(
         self,
@@ -393,7 +389,7 @@ class TestRegenerate:
         ])
 
         assert result.exit_code != 0
-        assert '--output' in _strip_ansi(result.output)
+        assert '--output' in strip_ansi(result.output)
 
     def test_regenerate_unknown_run_id_raises_error(
         self,
@@ -1328,7 +1324,7 @@ class TestRegenerateConfigFlag:
         """`respro regenerate --help` should list the --config flag."""
         result = CliRunner().invoke(app, ['regenerate', '--help'])
         assert result.exit_code == 0
-        assert '--config' in _strip_ansi(result.output)
+        assert '--config' in strip_ansi(result.output)
 
     def test_invalid_override_toml_exits_with_error_naming_bad_key(
         self, project_db: Path, tmp_path: Path,

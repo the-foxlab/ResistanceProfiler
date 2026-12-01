@@ -4,25 +4,19 @@ Tests for the NCBI E-utilities and CrossRef publication metadata clients.
 
 from __future__ import annotations
 
-import json
 import urllib.error
 from email.message import Message
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from respro.io.publications import (
     fetch_publication_metadata,
     fetch_pubmed_id_for_doi,
     fetch_pubmed_metadata,
 )
+from tests.helpers.http import mock_json_response
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
-def _mock_response(payload: dict) -> MagicMock:
-    body = json.dumps(payload).encode()
-    mock = MagicMock()
-    mock.__enter__ = MagicMock(return_value=MagicMock(read=MagicMock(return_value=body)))
-    mock.__exit__ = MagicMock(return_value=False)
-    return mock
 
 
 _ESUMMARY_WITH_DOI = {
@@ -53,14 +47,14 @@ _ESUMMARY_NO_DOI = {
 
 class TestFetchPubmedMetadata:
     def test_returns_title_and_doi_when_both_present(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response(_ESUMMARY_WITH_DOI)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(_ESUMMARY_WITH_DOI)):
             result = fetch_pubmed_metadata('12345678')
         assert result is not None
         assert result['title'] == 'Some antiviral resistance study.'
         assert result['doi'] == '10.1234/xyz'
 
     def test_returns_title_with_empty_doi_when_no_doi_in_response(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response(_ESUMMARY_NO_DOI)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(_ESUMMARY_NO_DOI)):
             result = fetch_pubmed_metadata('99999999')
         assert result is not None
         assert result['title'] == 'Old paper without a DOI.'
@@ -68,7 +62,7 @@ class TestFetchPubmedMetadata:
 
     def test_returns_empty_title_when_field_absent(self) -> None:
         payload = {'result': {'1': {'articleids': []}}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_pubmed_metadata('1')
         assert result is not None
         assert result['title'] == ''
@@ -87,7 +81,7 @@ class TestFetchPubmedMetadata:
             url='', code=429, msg='Too Many Requests', hdrs=headers, fp=None,  # type: ignore[arg-type]
         )
         with (
-            patch('urllib.request.urlopen', side_effect=[rate_limited, _mock_response(_ESUMMARY_WITH_DOI)]),
+            patch('urllib.request.urlopen', side_effect=[rate_limited, mock_json_response(_ESUMMARY_WITH_DOI)]),
             patch('time.sleep') as mock_sleep,
         ):
             result = fetch_pubmed_metadata('12345678')
@@ -115,13 +109,13 @@ class TestFetchPubmedMetadata:
             assert fetch_pubmed_metadata('12345678') is None
 
     def test_returns_none_on_unexpected_json(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'foo': 'bar'})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'foo': 'bar'})):
             result = fetch_pubmed_metadata('12345678')
         assert result is None
 
     def test_returns_none_when_articleids_is_not_list(self) -> None:
         payload = {'result': {'12345678': {'title': 'x', 'articleids': {}}}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             assert fetch_pubmed_metadata('12345678') is None
 
     def test_strips_markup_tags_from_title(self) -> None:
@@ -135,7 +129,7 @@ class TestFetchPubmedMetadata:
                 },
             },
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_pubmed_metadata('33055248')
         assert result is not None
         assert result['title'] == 'In Vitro Profiling of Laninamivir-Resistant Substitutions'
@@ -146,7 +140,7 @@ class TestFetchPubmedMetadata:
 class TestFetchPublicationMetadata:
     def test_returns_title_on_success(self) -> None:
         payload = {'message': {'title': ['A CrossRef Title']}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1234/xyz')
         assert result == {
             'title': 'A CrossRef Title',
@@ -157,7 +151,7 @@ class TestFetchPublicationMetadata:
 
     def test_strips_whitespace_from_title(self) -> None:
         payload = {'message': {'title': ['  Trimmed Title  ']}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1234/xyz')
         assert result == {
             'title': 'Trimmed Title',
@@ -177,7 +171,7 @@ class TestFetchPublicationMetadata:
                 ],
             },
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1111/irv.12215')
         assert result is not None
         assert result['title'] == (
@@ -197,7 +191,7 @@ class TestFetchPublicationMetadata:
                 ],
             },
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1111/irv.12113')
         assert result is not None
         assert result['title'] == '... during the 2011 Southern Hemisphere season'
@@ -213,7 +207,7 @@ class TestFetchPublicationMetadata:
                 ],
             },
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1111/irv.12108')
         assert result is not None
         assert result['title'] == (
@@ -229,7 +223,7 @@ class TestFetchPublicationMetadata:
                 ],
             },
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1128/aac.03313-14')
         assert result is not None
         assert result['title'] == 'Variants Selected In Vitro with Laninamivir'
@@ -242,7 +236,7 @@ class TestFetchPublicationMetadata:
                 'title': ['application of the <scp>WHO</scp> antiviral criteria'],
             },
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1111/irv.12215')
         assert result is not None
         assert result['title'] == 'application of the WHO antiviral criteria'
@@ -259,7 +253,7 @@ class TestFetchPublicationMetadata:
 
     def test_returns_none_when_title_list_empty(self) -> None:
         payload = {'message': {'title': []}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             assert fetch_publication_metadata('10.1234/xyz') is None
 
     def test_retries_on_429_and_eventually_succeeds(self) -> None:
@@ -270,7 +264,7 @@ class TestFetchPublicationMetadata:
         )
         payload = {'message': {'title': ['A CrossRef Title']}}
         with (
-            patch('urllib.request.urlopen', side_effect=[rate_limited, _mock_response(payload)]),
+            patch('urllib.request.urlopen', side_effect=[rate_limited, mock_json_response(payload)]),
             patch('time.sleep') as mock_sleep,
         ):
             result = fetch_publication_metadata('10.1234/xyz')
@@ -284,7 +278,7 @@ class TestFetchPublicationMetadata:
 
     def test_returns_none_when_title_field_is_not_list(self) -> None:
         payload = {'message': {'title': 'A CrossRef Title'}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             assert fetch_publication_metadata('10.1234/xyz') is None
 
 
@@ -293,18 +287,18 @@ class TestFetchPublicationMetadata:
 class TestFetchPubmedIdForDoi:
     def test_returns_pmid_on_success(self) -> None:
         payload = {'records': [{'doi': '10.1234/xyz', 'pmid': '12345678'}]}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_pubmed_id_for_doi('10.1234/xyz')
         assert result == '12345678'
 
     def test_returns_none_when_record_has_no_pmid(self) -> None:
         payload = {'records': [{'doi': '10.1234/xyz'}]}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             assert fetch_pubmed_id_for_doi('10.1234/xyz') is None
 
     def test_returns_none_when_records_empty(self) -> None:
         payload = {'records': []}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             assert fetch_pubmed_id_for_doi('10.1234/xyz') is None
 
     def test_returns_none_on_http_error(self) -> None:
@@ -330,7 +324,7 @@ class TestFetchPubmedIdForDoi:
 
     def test_accepts_doi_org_prefixed_input(self) -> None:
         payload = {'records': [{'doi': '10.1234/xyz', 'pmid': '12345678'}]}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_pubmed_id_for_doi('doi.org/10.1234/xyz')
         assert result == '12345678'
 
@@ -342,7 +336,7 @@ class TestFetchPubmedIdForDoi:
         )
         payload = {'records': [{'doi': '10.1234/xyz', 'pmid': '12345678'}]}
         with (
-            patch('urllib.request.urlopen', side_effect=[rate_limited, _mock_response(payload)]),
+            patch('urllib.request.urlopen', side_effect=[rate_limited, mock_json_response(payload)]),
             patch('time.sleep') as mock_sleep,
         ):
             result = fetch_pubmed_id_for_doi('10.1234/xyz')
@@ -351,7 +345,7 @@ class TestFetchPubmedIdForDoi:
 
     def test_returns_none_when_records_field_is_not_list(self) -> None:
         payload = {'records': {'pmid': '12345678'}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             assert fetch_pubmed_id_for_doi('10.1234/xyz') is None
 
 
@@ -392,7 +386,7 @@ _CROSSREF_WITH_AUTHORS = {
 
 class TestFetchPubmedMetadataRichFields:
     def test_returns_first_author_year_and_journal_when_present(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response(_ESUMMARY_WITH_AUTHORS)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(_ESUMMARY_WITH_AUTHORS)):
             result = fetch_pubmed_metadata('12345678')
         assert result is not None
         assert result['title'] == 'Some antiviral resistance study.'
@@ -402,7 +396,7 @@ class TestFetchPubmedMetadataRichFields:
         assert result['journal'] == 'Journal of Virology'
 
     def test_returns_empty_rich_fields_when_absent(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response(_ESUMMARY_WITH_DOI)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(_ESUMMARY_WITH_DOI)):
             result = fetch_pubmed_metadata('12345678')
         assert result is not None
         assert result['first_author'] == ''
@@ -420,7 +414,7 @@ class TestFetchPubmedMetadataRichFields:
                 }
             }
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_pubmed_metadata('1')
         assert result is not None
         assert result['year'] == '1998'
@@ -429,7 +423,7 @@ class TestFetchPubmedMetadataRichFields:
 
 class TestFetchPublicationMetadataRichFields:
     def test_returns_first_author_year_and_journal_when_present(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response(_CROSSREF_WITH_AUTHORS)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(_CROSSREF_WITH_AUTHORS)):
             result = fetch_publication_metadata('10.1234/xyz')
         assert result is not None
         assert result['title'] == 'A CrossRef Title'
@@ -439,7 +433,7 @@ class TestFetchPublicationMetadataRichFields:
 
     def test_returns_empty_rich_fields_when_absent(self) -> None:
         payload = {'message': {'title': ['A CrossRef Title']}}
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1234/xyz')
         assert result is not None
         assert result['first_author'] == ''
@@ -455,7 +449,7 @@ class TestFetchPublicationMetadataRichFields:
                 'issued': {'date-parts': [[2019, 6]]},
             }
         }
-        with patch('urllib.request.urlopen', return_value=_mock_response(payload)):
+        with patch('urllib.request.urlopen', return_value=mock_json_response(payload)):
             result = fetch_publication_metadata('10.1234/xyz')
         assert result is not None
         assert result['year'] == '2019'

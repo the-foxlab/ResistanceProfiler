@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 
+import { installMockXhr } from '../../../helpers/xhr';
 import { BatchAnalyzePanel } from '@/components/pages/analyze/BatchAnalyzePanel';
 import { useBatchManager } from '@/hooks/useBatchManager';
 
@@ -132,23 +133,7 @@ describe('BatchAnalyzePanel', () => {
   });
 
   it('W1/WA-007 integration: async BAM upload targets row 2 after row 1 is deleted, and ignores deleted target row', async () => {
-    const xhrInstances = [];
-    vi.stubGlobal('XMLHttpRequest', class {
-      constructor() {
-        this.open = vi.fn();
-        this.send = vi.fn();
-        this.abort = vi.fn(() => this.onabort?.({}));
-        this.upload = { onprogress: null };
-        this.status = 200;
-        this.responseText = '';
-        xhrInstances.push(this);
-      }
-      triggerSuccess(payload) {
-        this.status = 200;
-        this.responseText = JSON.stringify(payload);
-        this.onload?.({});
-      }
-    });
+    const { instances: xhrInstances } = installMockXhr();
 
     function Harness() {
       const [, setProgress] = useState({ percent: 0, fileName: '' });

@@ -14,6 +14,7 @@ from respro.core.annotation import annotate_variants, reverse_complement
 from respro.core.vcf_to_reference.main import map_vcf_to_matches as reconcile_variants_for_matches
 from respro.db.models import FeatureMatch, FeatureRecord, FeatureSegment, VariantCall
 from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ
+from tests.helpers.cli import strip_ansi
 from tests.helpers.sequence_oracle import (
     OracleHaplotype,
     OracleRead,
@@ -22,11 +23,6 @@ from tests.helpers.sequence_oracle import (
     oracle_codon_mixture_frequencies,
     reverse_complement_dna,
 )
-
-
-def _strip_ansi(text: str) -> str:
-    """Return text with ANSI escape sequences removed."""
-    return re.sub(r'\x1b\[[0-9;]*m', '', text)
 
 
 def _make_feature(*, strand: str) -> FeatureRecord:
@@ -540,7 +536,7 @@ class TestVcfConfigFlag:
 
         result = CliRunner().invoke(app, ['vcf', '--help'])
         assert result.exit_code == 0
-        assert '--config' in _strip_ansi(result.output)
+        assert '--config' in strip_ansi(result.output)
 
     def test_invalid_override_toml_exits_with_error_naming_bad_key(
         self, project_db: Path, tmp_path: Path,

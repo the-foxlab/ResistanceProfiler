@@ -7,7 +7,6 @@ resistance rules are ever aligned/mapped against.
 
 from __future__ import annotations
 
-import sqlite3
 import uuid
 from pathlib import Path
 
@@ -16,39 +15,33 @@ from respro.db.schema import (
     create_schema,
     open_project_db,
 )
+from tests.helpers.db_factory import build_project_db
 
 
 def _make_db(db_path: Path, *, ruled: list[str], ruleless: list[str]) -> Path:
     """Create a project DB with one reference; `ruled` features get a rule each."""
-    conn = create_schema(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        'INSERT INTO project (name, schema_version, uuid) VALUES (?, ?, ?)',
-        ('HasRules', 1, str(uuid.uuid4())),
+    seq = 'ATGGGGTTTAAACCCGGGTTTAAACCCGGG'
+    return build_project_db(
+        db_path,
+        name='HasRules',
+        schema_version=1,
+        references=[
+            {
+                'name': 'refX',
+                'length': 1000,
+                'organism': 'OrgX',
+                'features': [
+                    {'name': name, 'protein': name, 'start': 0, 'end': 30, 'nt_sequence': seq}
+                    for name in ruled + ruleless
+                ],
+            }
+        ],
+        rules=[
+            {'feature': name, 'drug': 'd1', 'position': 0, 'reference': 'M', 'mutation': 'T'}
+            for name in ruled
+        ],
+        mark_has_rules=True,
     )
-    conn.execute(
-        'INSERT INTO reference (project_id, name, length, organism) VALUES (?, ?, ?, ?)',
-        (1, 'refX', 1000, 'OrgX'),
-    )
-    for name in ruled + ruleless:
-        conn.execute(
-            'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?)',
-            (1, name, name, 0, 30, '+', 'ATGGGGTTTAAACCCGGGTTTAAACCCGGG'),
-        )
-    conn.execute('INSERT INTO drug (project_id, name) VALUES (?, ?)', (1, 'd1'))
-    for i, name in enumerate(ruled):
-        conn.execute(
-            'INSERT INTO resistance_rule '
-            '(feature_id, drug_id, position, reference, mutation, phenotype) '
-            'VALUES (?, ?, ?, ?, ?, ?)',
-            (i + 1, 1, 0, 'M', 'T', 'resistant'),
-        )
-        # Mirror the import contract: inserting a rule flags the feature.
-        conn.execute('UPDATE feature SET has_rules = 1 WHERE id = ?', (i + 1,))
-    conn.commit()
-    conn.close()
-    return db_path
 
 
 class TestHasRulesSchema:

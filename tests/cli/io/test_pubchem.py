@@ -4,7 +4,6 @@ Tests for the PubChem REST client and PubChem data loading in init_project.
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import urllib.error
@@ -30,15 +29,7 @@ from respro.io.pubchem import (
 )
 from respro.report.html.main import render_html
 from tests.conftest import make_profiling_result
-
-
-def _mock_response(payload: object) -> MagicMock:
-    body = json.dumps(payload).encode()
-    mock = MagicMock()
-    mock.__enter__ = MagicMock(return_value=MagicMock(read=MagicMock(return_value=body)))
-    mock.__exit__ = MagicMock(return_value=False)
-    return mock
-
+from tests.helpers.http import mock_json_response
 
 # ──────────────────────────────────────────────────────────────────────
 # lookup_drug
@@ -83,15 +74,15 @@ class TestLookupDrug:
 
 class TestPubchemJsonShapeValidation:
     def test_fetch_cid_returns_error_when_identifier_list_is_not_object(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'IdentifierList': []})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'IdentifierList': []})):
             assert _fetch_cid('Aciclovir', timeout=1).status is LookupStatus.ERROR
 
     def test_fetch_cid_returns_error_when_cid_field_is_not_list(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'IdentifierList': {'CID': 'x'}})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'IdentifierList': {'CID': 'x'}})):
             assert _fetch_cid('Aciclovir', timeout=1).status is LookupStatus.ERROR
 
     def test_fetch_description_returns_empty_when_information_list_is_not_object(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'InformationList': []})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'InformationList': []})):
             assert _fetch_description(123, timeout=1) == ''
 
     def test_fetch_description_returns_empty_when_property_table_is_not_object(self) -> None:
@@ -99,7 +90,7 @@ class TestPubchemJsonShapeValidation:
         title_payload = {'PropertyTable': []}
         with patch(
             'urllib.request.urlopen',
-            side_effect=[_mock_response(description_payload), _mock_response(title_payload)],
+            side_effect=[mock_json_response(description_payload), mock_json_response(title_payload)],
         ):
             assert _fetch_description(123, timeout=1) == ''
 
@@ -276,8 +267,8 @@ class TestSubstanceFallback:
              patch(
                  'urllib.request.urlopen',
                  side_effect=[
-                     _mock_response(_sids_payload(NIRSEVIMAB_SIDS)),
-                     _mock_response(_substance_record_payload(NIRSEVIMAB_SYNONYMS)),
+                     mock_json_response(_sids_payload(NIRSEVIMAB_SIDS)),
+                     mock_json_response(_substance_record_payload(NIRSEVIMAB_SYNONYMS)),
                  ],
              ):
             result = lookup_drug('Nirsevimab')
@@ -311,8 +302,8 @@ class TestSubstanceFallback:
              patch(
                  'urllib.request.urlopen',
                  side_effect=[
-                     _mock_response(_sids_payload(NIRSEVIMAB_SIDS)),
-                     _mock_response(_substance_record_payload(synonyms)),
+                     mock_json_response(_sids_payload(NIRSEVIMAB_SIDS)),
+                     mock_json_response(_substance_record_payload(synonyms)),
                  ],
              ):
             result = lookup_drug('Nirsevimab')
@@ -326,8 +317,8 @@ class TestSubstanceFallback:
              patch(
                  'urllib.request.urlopen',
                  side_effect=[
-                     _mock_response(_sids_payload(NIRSEVIMAB_SIDS)),
-                     _mock_response(_substance_record_payload(NIRSEVIMAB_SYNONYMS)),
+                     mock_json_response(_sids_payload(NIRSEVIMAB_SIDS)),
+                     mock_json_response(_substance_record_payload(NIRSEVIMAB_SYNONYMS)),
                  ],
              ):
             result = lookup_drug('nirsevimab')
@@ -341,8 +332,8 @@ class TestSubstanceFallback:
              patch(
                  'urllib.request.urlopen',
                  side_effect=[
-                     _mock_response(_sids_payload([381128205])),
-                     _mock_response(_substance_record_payload([])),
+                     mock_json_response(_sids_payload([381128205])),
+                     mock_json_response(_substance_record_payload([])),
                  ],
              ):
             result = lookup_drug('Nirsevimab')
@@ -374,7 +365,7 @@ class TestSubstanceFallback:
 
     def test_returns_error_when_sids_payload_malformed(self) -> None:
         with patch('respro.io.pubchem._fetch_cid', return_value=LookupResult.not_found()), \
-             patch('urllib.request.urlopen', return_value=_mock_response({'IdentifierList': []})):
+             patch('urllib.request.urlopen', return_value=mock_json_response({'IdentifierList': []})):
             result = lookup_drug('Nirsevimab')
 
         assert result.status is LookupStatus.ERROR
@@ -385,8 +376,8 @@ class TestSubstanceFallback:
              patch(
                  'urllib.request.urlopen',
                  side_effect=[
-                     _mock_response(_sids_payload([523051129, 381128205, 472418861])),
-                     _mock_response(_substance_record_payload(NIRSEVIMAB_SYNONYMS)),
+                     mock_json_response(_sids_payload([523051129, 381128205, 472418861])),
+                     mock_json_response(_substance_record_payload(NIRSEVIMAB_SYNONYMS)),
                  ],
              ):
             result = lookup_drug('Nirsevimab')
@@ -400,33 +391,33 @@ class TestSubstanceHelperPayloadValidation:
     """Payload-shape validation for the substance helpers."""
 
     def test_fetch_substance_sids_returns_error_when_sid_field_is_not_list(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({'IdentifierList': {'SID': 'x'}})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({'IdentifierList': {'SID': 'x'}})):
             assert _fetch_substance_sids('Nirsevimab', timeout=1).status is LookupStatus.ERROR
 
     def test_fetch_substance_sids_skips_non_numeric_entries(self) -> None:
         with patch(
             'urllib.request.urlopen',
-            return_value=_mock_response({'IdentifierList': {'SID': [381128205, 'x', None]}}),
+            return_value=mock_json_response({'IdentifierList': {'SID': [381128205, 'x', None]}}),
         ):
             result = _fetch_substance_sids('Nirsevimab', timeout=1)
         assert result.status is LookupStatus.FOUND
         assert result.value == [381128205]
 
     def test_fetch_substance_synonyms_returns_error_when_pc_substances_missing(self) -> None:
-        with patch('urllib.request.urlopen', return_value=_mock_response({})):
+        with patch('urllib.request.urlopen', return_value=mock_json_response({})):
             assert _fetch_substance_synonyms(381128205, timeout=1).status is LookupStatus.ERROR
 
     def test_fetch_substance_synonyms_returns_error_when_synonyms_not_list(self) -> None:
         with patch(
             'urllib.request.urlopen',
-            return_value=_mock_response({'PC_Substances': [{'synonyms': 'Nirsevimab'}]}),
+            return_value=mock_json_response({'PC_Substances': [{'synonyms': 'Nirsevimab'}]}),
         ):
             assert _fetch_substance_synonyms(381128205, timeout=1).status is LookupStatus.ERROR
 
     def test_fetch_substance_synonyms_strips_and_drops_blank_entries(self) -> None:
         with patch(
             'urllib.request.urlopen',
-            return_value=_mock_response({'PC_Substances': [{'synonyms': ['  Nirsevimab ', '', None]}]}),
+            return_value=mock_json_response({'PC_Substances': [{'synonyms': ['  Nirsevimab ', '', None]}]}),
         ):
             result = _fetch_substance_synonyms(381128205, timeout=1)
         assert result.status is LookupStatus.FOUND

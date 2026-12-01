@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useProfileSubmit } from '@/hooks/useProfileSubmit';
 import { FRONTEND_CONFIG } from '@/config';
+import { createControllableXhr, installXhrQueue } from '../helpers/xhr';
 
 function makeStubs(overrides = {}) {
   return {
@@ -19,52 +20,6 @@ function makeStubs(overrides = {}) {
     endUpload: vi.fn(),
     ...overrides,
   };
-}
-
-function createControllableXhr({ ignoreAbort = false } = {}) {
-  const xhr = {
-    open: vi.fn(),
-    send: vi.fn(),
-    setRequestHeader: vi.fn(),
-    getResponseHeader: vi.fn(() => null),
-    upload: { onprogress: null },
-    onload: null,
-    onerror: null,
-    onabort: null,
-    readyState: 4,
-    status: 0,
-    responseText: '',
-    abortedCount: 0,
-    abort: () => {
-      xhr.abortedCount += 1;
-      if (!ignoreAbort && xhr.onabort) {
-        xhr.onabort();
-      }
-    },
-    complete(uploadId) {
-      xhr.status = 200;
-      xhr.responseText = JSON.stringify({ upload_id: uploadId });
-      xhr.onload?.();
-    },
-    failStatus(status = 500, detail = 'Upload failed') {
-      xhr.status = status;
-      xhr.responseText = JSON.stringify({ detail });
-      xhr.onload?.();
-    },
-    failNetwork() {
-      xhr.onerror?.();
-    },
-  };
-  return xhr;
-}
-
-function installXhrQueue(queue) {
-  vi.stubGlobal('XMLHttpRequest', class {
-    constructor() {
-      const next = queue.shift() || createControllableXhr();
-      return next;
-    }
-  });
 }
 
 function jsonResponse(body, { ok = true, status = 200, headers = {} } = {}) {

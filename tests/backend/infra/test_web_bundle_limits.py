@@ -8,11 +8,9 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.backend.routes.test_web_api import startup_config as startup_config
+from tests.backend.conftest import establish_session as _session_hash
 from web.backend.main import create_app
 from web.backend.services.session import (
-    SESSION_COOKIE_NAME,
-    hash_session_token,
     record_artifact,
     record_upload,
 )
@@ -23,14 +21,6 @@ from web.backend.startup_config import StartupConfig
 def configured_client(startup_config: StartupConfig, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv('RESPRO_WEB_MAX_BATCH_SIZE', '65')
     return TestClient(create_app(startup_config=startup_config))
-
-
-def _session_hash(client: TestClient) -> str:
-    response = client.post('/api/session/cleanup', json={'upload_ids': [], 'artifact_ids': []})
-    assert response.status_code == 200
-    cookie = client.cookies.get(SESSION_COOKIE_NAME)
-    assert cookie is not None
-    return hash_session_token(cookie)
 
 
 class TestConfiguredArtifactBundleBounds:

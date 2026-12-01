@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from respro.db.models import INTERNAL_FORMULA_COMPONENT_DRUG_NAME
-from respro.db.schema import create_schema
+from tests.helpers.db_factory import build_project_db as _create_db
 from web.backend import project_dbs
 from web.backend.services.browse import (
     _normalize_reference_filter,
@@ -18,75 +17,6 @@ from web.backend.services.browse import (
     list_databases,
     list_rules,
 )
-
-
-def _create_db(
-    path: Path,
-    *,
-    name: str = 'TestDB',
-    project_uuid: str | None = None,
-    insert_project_row: bool = True,
-    example_fasta: str = '',
-    references: list[dict] | None = None,
-    rules: list[dict] | None = None,
-    algorithms: list[tuple[str, str]] | None = None,
-) -> Path:
-    conn = create_schema(path)
-    conn.row_factory = sqlite3.Row
-    try:
-        if insert_project_row:
-            uid = project_uuid if project_uuid is not None else str(uuid.uuid4())
-            conn.execute(
-                'INSERT INTO project (name, schema_version, uuid, example_fasta, metadata_description) '
-                'VALUES (?, ?, ?, ?, ?)',
-                (name, 6, uid, example_fasta, f'Description for {name}'),
-            )
-        ref_ids: dict[str, int] = {}
-        feature_ids: dict[str, int] = {}
-        for ref in references or []:
-            conn.execute(
-                'INSERT INTO reference (project_id, name, accession, organism, length) VALUES (?, ?, ?, ?, ?)',
-                (1, ref['name'], ref.get('accession', 'ACC1'), ref.get('organism', ''), 120),
-            )
-            ref_id = int(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-            ref_ids[ref['name']] = ref_id
-            conn.execute(
-                'INSERT INTO feature (reference_id, name, protein, start, end, strand, nt_sequence) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                (ref_id, 'gag', 'Gag', 0, 90, '+', 'ATG' * 30),
-            )
-            feature_ids[ref['name']] = int(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-
-        drug_ids: dict[str, int] = {}
-        for rule in rules or []:
-            drug_name = rule['drug']
-            if drug_name not in drug_ids:
-                conn.execute('INSERT INTO drug (project_id, name) VALUES (?, ?)', (1, drug_name))
-                drug_ids[drug_name] = int(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-            conn.execute(
-                'INSERT INTO resistance_rule '
-                '(feature_id, drug_id, position, reference, mutation, phenotype) '
-                'VALUES (?, ?, ?, ?, ?, ?)',
-                (
-                    feature_ids[rule['ref_name']],
-                    drug_ids[drug_name],
-                    rule.get('position', 1),
-                    rule.get('reference', 'K'),
-                    rule.get('mutation', 'E'),
-                    rule.get('phenotype', 'resistant'),
-                ),
-            )
-
-        for alg_name, cfg_json in algorithms or []:
-            conn.execute(
-                'INSERT INTO interpretation_algorithm (project_id, algorithm_name, config_json) '
-                'VALUES (?, ?, ?)',
-                (1, alg_name, cfg_json),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-    return path
 
 
 class TestProjectDbsReadOnlyAndIsolation:

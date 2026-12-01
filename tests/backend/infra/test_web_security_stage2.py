@@ -16,21 +16,22 @@ import pytest
 import redis
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from rq import Queue
-from rq.serializers import JSONSerializer
 
-from tests.backend.routes.test_web_api import startup_config as startup_config  # noqa: F401
+from tests.backend.conftest import (
+    establish_session as _establish_session,
+)
+from tests.backend.conftest import (
+    make_client as _make_client,
+)
 from tests.conftest import MINIMAL_BAM_BYTES, TINY_REF_NAME, TINY_REF_SEQ
 from web.backend import main as main_module
 from web.backend.config import WEB_BACKEND_CONFIG
 from web.backend.main import create_app
-from web.backend.queue import get_batch_queue, get_queue
 from web.backend.rate_limit import _SAMPLE_QUOTA_COUNTER
 from web.backend.services import session as session_service
 from web.backend.services.session import (
     SESSION_COOKIE_NAME,
     SessionBackendError,
-    hash_session_token,
     record_artifact,
     record_upload,
     reset_memory_stores,
@@ -46,27 +47,6 @@ def _reset_state_each_test(monkeypatch: pytest.MonkeyPatch) -> Any:
     yield
     reset_memory_stores()
     _SAMPLE_QUOTA_COUNTER.clear()
-
-
-def _make_client(
-    config: StartupConfig,
-    *,
-    raise_server_exceptions: bool = True,
-) -> TestClient:
-    connection = fakeredis.FakeRedis()
-    sync_queue = Queue('profiling', connection=connection, is_async=False, serializer=JSONSerializer)
-    app = create_app(startup_config=config)
-    app.dependency_overrides[get_queue] = lambda: sync_queue
-    app.dependency_overrides[get_batch_queue] = lambda: sync_queue
-    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
-
-
-def _establish_session(client: TestClient) -> str:
-    resp = client.post('/api/session/cleanup', json={'upload_ids': [], 'artifact_ids': []})
-    assert resp.status_code == 200, resp.text
-    token = client.cookies.get(SESSION_COOKIE_NAME)
-    assert token is not None
-    return hash_session_token(token)
 
 
 def _parse_csp_directives(header: str) -> dict[str, set[str]]:
