@@ -120,14 +120,21 @@ def write_project_uuid(project_db: Path, project_uuid: str) -> None:
         conn.close()
 
 
+def default_db_name(config: StartupConfig) -> str:
+    """Return the first sorted project database filename in startup config."""
+    return sorted(config.project_databases_dir.glob('*.db'))[0].name
+
+
 def make_client(
     config: StartupConfig,
     *,
+    queue: Queue | None = None,
     raise_server_exceptions: bool = True,
 ) -> TestClient:
     """Create a TestClient backed by an in-process synchronous fakeredis RQ queue."""
-    connection = fakeredis.FakeRedis()
-    queue = Queue('profiling', connection=connection, is_async=False, serializer=JSONSerializer)
+    if queue is None:
+        connection = fakeredis.FakeRedis()
+        queue = Queue('profiling', connection=connection, is_async=False, serializer=JSONSerializer)
     app = create_app(startup_config=config)
     app.dependency_overrides[get_queue] = lambda: queue
     app.dependency_overrides[get_batch_queue] = lambda: queue
