@@ -369,7 +369,7 @@ class TestRegenerate:
         assert 'TestDrug' in list(out1.glob('*.html'))[0].read_text()
 
         # Negative-strand split feature roundtrip
-        sdb = _init_split_project(tmp_path / 'split', feature_name='split_neg', strand='-', segments=[(30, 48), (90, 108)], reference_aa='S', mutation_aa='A') if False else _init_split_project(tmp_path, feature_name='split_neg', strand='-', segments=[(30, 48), (90, 108)], reference_aa='S', mutation_aa='A')
+        sdb = _init_split_project(tmp_path, feature_name='split_neg', strand='-', segments=[(30, 48), (90, 108)], reference_aa='S', mutation_aa='A')
         rdb2 = tmp_path / 'r2.db'
         rconn2, pconn2 = init_results_db(rdb2), open_project_db(sdb)
         try:
