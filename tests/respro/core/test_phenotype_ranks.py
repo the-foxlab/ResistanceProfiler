@@ -5,10 +5,9 @@ from __future__ import annotations
 import pytest
 
 from respro.core.phenotype_ranks import (
+    RANK_COLOURS,
     RANK_CONTRADICTORY,
     RANK_UNKNOWN,
-    RANK_VOCABULARY,
-    allowed_ranks_for_labels,
     label_to_rank,
     normalize_phenotype_label,
     rank_to_colour,
@@ -91,29 +90,16 @@ class TestRankToColour:
     """rank_to_colour returns the colour for a rank."""
 
     def test_severity_colours(self):
-        assert rank_to_colour(1) == RANK_VOCABULARY.colours[1]
-        assert rank_to_colour(5) == RANK_VOCABULARY.colours[5]
+        assert rank_to_colour(1) == RANK_COLOURS[1]
+        assert rank_to_colour(5) == RANK_COLOURS[5]
 
     def test_sentinel_colours(self):
-        assert rank_to_colour(RANK_UNKNOWN) == RANK_VOCABULARY.colours[RANK_UNKNOWN]
-        assert rank_to_colour(RANK_CONTRADICTORY) == RANK_VOCABULARY.colours[RANK_CONTRADICTORY]
+        assert rank_to_colour(RANK_UNKNOWN) == RANK_COLOURS[RANK_UNKNOWN]
+        assert rank_to_colour(RANK_CONTRADICTORY) == RANK_COLOURS[RANK_CONTRADICTORY]
 
     def test_unknown_rank_raises(self):
         with pytest.raises(ValueError):
             rank_to_colour(99)
-
-
-class TestAllowedRanksForLabels:
-    """allowed_ranks_for_labels returns the set of ranks for a set of labels."""
-
-    def test_subset(self):
-        assert allowed_ranks_for_labels({'Susceptible', 'Resistant'}) == {1, 5}
-
-    def test_three_tier(self):
-        assert allowed_ranks_for_labels({'Susceptible', 'Intermediate', 'Resistant'}) == {1, 4, 5}
-
-    def test_ignores_unknown_labels(self):
-        assert allowed_ranks_for_labels({'Susceptible', 'nonsense'}) == {1}
 
 
 class TestNormalizePhenotypeLabel:

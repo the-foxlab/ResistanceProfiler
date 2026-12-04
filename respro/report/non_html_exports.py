@@ -158,7 +158,6 @@ def export_results(
             project_conn=project_conn,
             rules=rules,
             context=report_context,
-            plot_svg_data=plot_svg_data,
             features=features,
             similarity_high=similarity_high,
             similarity_moderate=similarity_moderate,
@@ -490,14 +489,12 @@ def write_pdf(
     project_conn: sqlite3.Connection | None = None,
     rules: list[ResistanceRule] | None = None,
     context: dict | None = None,
-    plot_svg_data: bytes | None = None,
     features: list[FeatureRecord] | None = None,
     similarity_high: int = 1,
     similarity_moderate: int = 0,
     cfg: CliConfig = CLI_CONFIG,
 ) -> Path:
     """Render and write a summary PDF report via WeasyPrint."""
-    del plot_svg_data
     if HTML is None:
         raise ValueError('PDF export requested but WeasyPrint is not installed.')
 

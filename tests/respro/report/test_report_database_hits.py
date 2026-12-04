@@ -83,7 +83,7 @@ def test_render_lollipop_plot_labels_formula_only_member_hits() -> None:
     svg_bytes = render_lollipop_plot_bytes(result, features, fmt='svg')
 
     assert svg_bytes is not None
-    assert result.database_hit_count == 1
+    assert len(result.database_hit_annotations) == 1
     assert not result.annotations[0].is_resistance_hit
     assert 'K2E' in svg_bytes.decode('utf-8')
 

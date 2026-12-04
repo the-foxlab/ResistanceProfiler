@@ -23,8 +23,8 @@ from web.backend.background import (
     start_ttl_sweep_thread,
 )
 from web.backend.services.maintained_bootstrap import (
-    _db_path_for_name,
     _read_local_tsv_checksum,
+    _resolve_confined_db_path,
     bootstrap_missing_maintained_databases,
     check_and_update_maintained_databases,
 )
@@ -178,9 +178,9 @@ class TestMaintainedBootstrapSecurityAndConcurrency:
     """Path traversal, symlink, partial-failure isolation, and flock serialization guards."""
 
     @pytest.mark.parametrize('bad_name', ['../escape', 'a/b', 'a\\b', '.', '..', '.hidden', 'bad name'])
-    def test_db_path_for_name_rejects_unsafe_names(self, tmp_path: Path, bad_name: str) -> None:
+    def test_resolve_confined_db_path_rejects_unsafe_names(self, tmp_path: Path, bad_name: str) -> None:
         with pytest.raises(ValueError):
-            _db_path_for_name(tmp_path, bad_name)
+            _resolve_confined_db_path(tmp_path, bad_name)
 
     def test_unsafe_name_and_symlink_targets_or_sidecars_refused(self, tmp_path: Path) -> None:
         with (
@@ -217,7 +217,7 @@ class TestMaintainedBootstrapSecurityAndConcurrency:
         real_db = _make_project_db(pd_dir / 'real_db.db', name='real_db', tsv_checksum='sha256:old')
         (pd_dir / 'real_db.db-wal').symlink_to(tmp_path / 'outside-wal')
         with pytest.raises(ValueError, match='symlink'):
-            _db_path_for_name(pd_dir, 'real_db')
+            _resolve_confined_db_path(pd_dir, 'real_db')
         assert real_db.is_file()
 
     def test_bootstrap_preserves_invalid_stub_on_failure_and_isolates_per_db_errors(self, tmp_path: Path) -> None:

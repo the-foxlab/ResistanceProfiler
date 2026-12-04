@@ -14,7 +14,7 @@ from respro.config.cli_settings import CLI_CONFIG
 from respro.core.vcf_coverage import (
     _depth_array_from_bam,
     _ensure_bam_index,
-    compute_coverage_gaps_from_bam,
+    compute_coverage_gaps_from_bam_multi,
     compute_coverage_gaps_from_depth,
 )
 from respro.db.models import FeatureMatch, FeatureRecord
@@ -275,19 +275,15 @@ class TestBamBaseQualityThresholdRealBam:
             cigar='9M',
             cds_start=0,
         )
-        gaps_lo = compute_coverage_gaps_from_bam(
+        gaps_lo = compute_coverage_gaps_from_bam_multi(
             bam_path=bam_path,
-            query_name='ref',
-            query_sequence='A' * 9,
-            matches=[match],
+            per_chrom={'ref': ('ref', 'A' * 9, [match])},
             min_depth=2,
             bam_base_quality_threshold=0,
         )
-        gaps_hi = compute_coverage_gaps_from_bam(
+        gaps_hi = compute_coverage_gaps_from_bam_multi(
             bam_path=bam_path,
-            query_name='ref',
-            query_sequence='A' * 9,
-            matches=[match],
+            per_chrom={'ref': ('ref', 'A' * 9, [match])},
             min_depth=2,
             bam_base_quality_threshold=1,
         )
@@ -451,8 +447,6 @@ class TestMultiIntronCoverageProjection:
         assert _try_resolve_bam_contig(fake_bam, 'vcf_chr', allow_sole_fallback=False) is None  # type: ignore[arg-type]
 
     def test_unmatched_chrom_in_multi_contig_bam_marks_feature_uncovered(self, tmp_path: Path) -> None:
-        from respro.core.vcf_coverage import compute_coverage_gaps_from_bam_multi
-
         bam_path = tmp_path / 'two_contigs.bam'
         header = {'HD': {'VN': '1.0'}, 'SQ': [{'SN': 'chrA', 'LN': 9}, {'SN': 'chrB', 'LN': 9}]}
         with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
@@ -488,11 +482,9 @@ class TestMultiIntronCoverageProjection:
         _write_mixed_quality_bam(bam_path, n=6)
         feature = _make_feature()
         match = _make_match(feature, cigar='9M', query_len=9)
-        gaps = compute_coverage_gaps_from_bam(
+        gaps = compute_coverage_gaps_from_bam_multi(
             bam_path=bam_path,
-            query_name='ref',
-            query_sequence='ATGAAATTT',
-            matches=[match],
+            per_chrom={'ref': ('ref', 'ATGAAATTT', [match])},
             min_depth=1,
         )
         assert len(gaps) == 1

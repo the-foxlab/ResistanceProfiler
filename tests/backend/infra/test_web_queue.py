@@ -41,8 +41,6 @@ from web.backend.services import session as session_service
 def _reset_queue_and_quota_state() -> Any:
     for fn in (
         session_service.reset_memory_stores,
-        queue_module.reset_redis_pool,
-        rate_limit_module.reset_redis_pool,
         worker_module.reset_redis_pool,
         rate_limit_module._SAMPLE_QUOTA_COUNTER.clear,
     ):
@@ -50,8 +48,6 @@ def _reset_queue_and_quota_state() -> Any:
     yield
     for fn in (
         session_service.reset_memory_stores,
-        queue_module.reset_redis_pool,
-        rate_limit_module.reset_redis_pool,
         worker_module.reset_redis_pool,
         rate_limit_module._SAMPLE_QUOTA_COUNTER.clear,
     ):
@@ -129,12 +125,12 @@ class TestQueueFactoryAndEnqueueOptions:
         assert q1.connection.connection_pool is q2.connection.connection_pool
         assert captured == [('redis://default/0', {'socket_connect_timeout': 2.0, 'socket_timeout': 2.0})]
 
-        queue_module.reset_redis_pool()
+        session_service.reset_redis_pool()
         q3 = get_queue()
         assert q3.connection.connection_pool is not q1.connection.connection_pool
         assert len(created_pools) == 2
 
-        queue_module.reset_redis_pool()
+        session_service.reset_redis_pool()
         monkeypatch.setenv('REDIS_URL', 'redis://default:queue-secret@127.0.0.1:6379/0')
         monkeypatch.setattr(
             redis.ConnectionPool,
@@ -570,7 +566,7 @@ class TestRateLimitAndSampleQuota:
                 worker_module.run_worker(connection=fakeredis.FakeStrictRedis(), burst=True, worker_class=_FailingInitWorker)
         assert '***' in caplog.text and 'topsecret' not in caplog.text
 
-        queue_module.reset_redis_pool()
+        session_service.reset_redis_pool()
         monkeypatch.setattr(
             redis.ConnectionPool, 'from_url', classmethod(lambda cls, _url, **_kw: (_ for _ in ()).throw(redis.ConnectionError(error_message))),
         )

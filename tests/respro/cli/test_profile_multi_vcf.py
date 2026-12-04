@@ -19,10 +19,7 @@ from typer.testing import CliRunner
 from respro.cli.main import app
 from respro.cli.profile_helpers import assemble_multi_reference_result
 from respro.core.query import QueryRecord, resolve_fasta_query_multi
-from respro.core.vcf_coverage import (
-    compute_coverage_gaps_from_bam,
-    compute_coverage_gaps_from_bam_multi,
-)
+from respro.core.vcf_coverage import compute_coverage_gaps_from_bam_multi
 from respro.core.vcf_to_reference.main import map_vcf_to_references as reconcile_variants
 from respro.db.models import ProfilingResult, ReferenceGroup, VariantCall
 from respro.db.results import load_run, save_run
@@ -303,11 +300,11 @@ class TestMultiQueryAndReconciliation:
         assert 'references' in fields and {'reference_name', 'reference_length_nt', 'query_sequence', 'feature_matches'}.isdisjoint(fields)
 
         empty = ProfilingResult()
-        assert (empty.reference_name, empty.reference_length_nt, empty.query_sequence, empty.feature_matches) == ('', 0, '', [])
+        assert (empty.reference_name, empty.reference_length_nt) == ('', 0)
 
         res = ProfilingResult(references=[rg_a, rg_b])
         assert [rg.reference_name for rg in res.references] == ['refA', 'refB']
-        assert res.reference_name == 'refA' and res.reference_length_nt == 600 and res.query_sequence == _REF_A_SEQ
+        assert res.reference_name == 'refA' and res.reference_length_nt == 600 and res.references[0].query_sequence == _REF_A_SEQ
         assert res.references[0].feature_matches != res.references[1].feature_matches
 
 
@@ -410,8 +407,6 @@ class TestBamMultiAndVcfEligibility:
         only_a = {'chrom_a': per_chrom['chrom_a']}
         gaps_a = compute_coverage_gaps_from_bam_multi(bam_path=bam, per_chrom=only_a, min_depth=10)
         assert 'gagA' in {g.feature_name for g in gaps_a} and 'gagB' not in {g.feature_name for g in gaps_a}
-        rec_a = recs[0]
-        assert gaps_a == compute_coverage_gaps_from_bam(bam_path=bam, query_name=rec_a.query_name, query_sequence=rec_a.query_sequence, matches=rec_a.feature_matches, min_depth=10)
 
     def test_vcf_reference_eligibility_unmatched_extra_feature_and_mat_peptide_plot(
         self, single_ref_db: Path, multi_ref_db: Path, mat_peptide_multi_ref_db: Path, tmp_path: Path,

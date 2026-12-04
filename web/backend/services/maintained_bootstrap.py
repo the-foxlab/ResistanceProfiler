@@ -52,10 +52,6 @@ def _resolve_confined_db_path(project_databases_dir: Path, name: str) -> Path:
     return db_path
 
 
-def _db_path_for_name(project_databases_dir: Path, name: str) -> Path:
-    return _resolve_confined_db_path(project_databases_dir, name)
-
-
 @contextlib.contextmanager
 def _database_lock(db_path: Path) -> Iterator[None]:
     """Acquire an exclusive blocking ``fcntl.flock`` on the hidden per-DB lockfile."""

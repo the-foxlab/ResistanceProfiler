@@ -25,7 +25,7 @@ function resolveFromFrontendNodeModules() {
       ) {
         return null;
       }
-      if (!path.resolve(importer).startsWith(FRONTEND_TESTS_DIR)) {
+      if (!path.resolve(importer).startsWith(FRONTEND_TESTS_DIR + path.sep)) {
         return null;
       }
       return this.resolve(source, FRONTEND_RESOLVE_ANCHOR, { ...options, skipSelf: true });
@@ -90,7 +90,7 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: 5173,
       fs: {
-        allow: [REPO_ROOT],
+        allow: [FRONTEND_ROOT, FRONTEND_TESTS_DIR],
       },
       proxy: {
         '/api': {

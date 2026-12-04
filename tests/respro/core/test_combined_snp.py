@@ -16,8 +16,8 @@ import pytest
 from respro.core.annotation import annotate_variants
 from respro.core.combined_snp import (
     BamCooccurrence,
-    _annotate_combined_snp_codon,
     _compute_codon_frechet_states,
+    annotate_combined_snp_codon,
     compute_codon_cooccurrence,
     enumerate_candidate_codon_states,
 )
@@ -605,7 +605,7 @@ class TestComputeCodonCooccurrence:
         assert by_codon['TTA'].lower == pytest.approx(1.0)
 
 
-# ─── BAM path integration into _annotate_combined_snp_codon ────────────────
+# ─── BAM path integration into annotate_combined_snp_codon ────────────────
 
 
 def _make_feature(name: str = 'gag', strand: str = '+') -> FeatureRecord:
@@ -656,7 +656,7 @@ class TestBamPathAnnotation:
                 min_mapq=20,
                 min_depth=5,
             )
-            anns = _annotate_combined_snp_codon(variants, feature, bam_cooccurrence=ctx)
+            anns = annotate_combined_snp_codon(variants, feature, bam_cooccurrence=ctx)
         finally:
             bam.close()
 
@@ -684,7 +684,7 @@ class TestBamPathAnnotation:
             VariantCall(chrom='ref', pos=0, ref='A', alt='T', allele_freq=0.8, depth=100),
             VariantCall(chrom='ref', pos=1, ref='A', alt='T', allele_freq=0.8, depth=100),
         ]
-        anns = _annotate_combined_snp_codon(variants, feature)
+        anns = annotate_combined_snp_codon(variants, feature)
         assert len(anns) == 2
         assert all(a.freq_method == 'estimated' for a in anns)
         # Fréchet lower bound 0.6 for the double-ALT state.
@@ -715,7 +715,7 @@ class TestBamPathAnnotation:
                 bam=bam, contig='ref', cds_to_query_by_feature={"gag": {0: 0, 1: 1, 2: 2}},
                 min_mapq=20, min_depth=5,
             )
-            anns = _annotate_combined_snp_codon(variants, feature, bam_cooccurrence=ctx)
+            anns = annotate_combined_snp_codon(variants, feature, bam_cooccurrence=ctx)
         finally:
             bam.close()
 
@@ -743,7 +743,7 @@ class TestBamPathAnnotation:
 
 
 class TestCodonPathCfgEpsilonThreading:
-    """_annotate_combined_snp_codon must pass cfg.codon.frechet_epsilon into
+    """annotate_combined_snp_codon must pass cfg.codon.frechet_epsilon into
     _compute_codon_frechet_states instead of silently using the module
     constant, so a TOML override affects the codon path."""
 
@@ -765,7 +765,7 @@ class TestCodonPathCfgEpsilonThreading:
             VariantCall(chrom='ref', pos=1, ref='A', alt='T', allele_freq=1e-7, depth=100),
         ]
 
-        anns_default = _annotate_combined_snp_codon(variants, feature)
+        anns_default = annotate_combined_snp_codon(variants, feature)
         accepted_default = [
             s for s in anns_default[0].combined_states
             if s.accepted and s.member_indices == (0, 100)
@@ -777,7 +777,7 @@ class TestCodonPathCfgEpsilonThreading:
             CLI_CONFIG.codon, frechet_epsilon=1e-6,
         )
         cfg = dataclasses.replace(CLI_CONFIG, codon=codon_cfg)
-        anns_large = _annotate_combined_snp_codon(variants, feature, cfg=cfg)
+        anns_large = annotate_combined_snp_codon(variants, feature, cfg=cfg)
         accepted_large = [
             s for s in anns_large[0].combined_states
             if s.accepted and s.member_indices == (0, 100)

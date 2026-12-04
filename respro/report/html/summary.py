@@ -26,7 +26,6 @@ def build_summary_context(
     result: ProfilingResult,
     display_names: dict[str, str],
     database_hits: dict,
-    similarity_entries: dict,
     project_conn: sqlite3.Connection | None,
     drug_alias_map: dict[str, str] | None = None,
     formula_hit_annotation_ids: set[int] | None = None,
@@ -34,7 +33,6 @@ def build_summary_context(
     reference_name_by_chrom: dict[str, str] | None = None,
 ) -> dict:
     """Build the complete context dict for the Summary tab."""
-    del similarity_entries  # Kept in signature for caller symmetry.
     formula_ids = formula_hit_annotation_ids or set()
     ref_by_chrom = reference_name_by_chrom or {}
     gene_coverage = compute_gene_coverage(result, display_names) if coverage_was_assessed(result) else None
@@ -53,7 +51,7 @@ def build_summary_context(
         'has_narrative': has_interpretation_algorithm(project_conn),
         'narrative': str(build_summary_narrative(
             result, display_names, drug_table, formula_ids,
-            is_multi_species=is_multi_species, reference_name_by_chrom=ref_by_chrom,
+            is_multi_species=is_multi_species,
         )),
         'drug_table': drug_table,
         'db_hits_summary': {
@@ -204,10 +202,8 @@ def build_summary_narrative(
     drug_table: dict,
     formula_hit_annotation_ids: set[int],
     is_multi_species: bool = False,
-    reference_name_by_chrom: dict[str, str] | None = None,
 ) -> Markup:
     """Build the clinician-facing summary narrative with coverage and high-impact caveats."""
-    del reference_name_by_chrom
     paragraphs: list[str] = []
     drug_rows = drug_table.get('rows', [])
     has_assessment = bool(drug_table.get('has_assessment'))

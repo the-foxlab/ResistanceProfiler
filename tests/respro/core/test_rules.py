@@ -448,7 +448,7 @@ class TestMatchFormulaRules:
         # Member with no rule_matches never enters; higher effect_lower beats higher nucleotide AF.
         or_res = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.95), _matched_ann(5, 'A', 'V', None, effect_lower=0.95)], [_formula_set('(mut_a OR mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION)
         assert or_res[0].matched_variants[0].alt_aa == 'E'
-        sel = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.5, allele_freq=0.5), _matched_ann(1, 'K', 'E', ma, effect_lower=0.9, allele_freq=0.6)], [_formula_set('mut_a', [ma])], min_fraction=self.MIN_FRACTION)
+        sel = match_formula_rules([_matched_ann(1, 'K', 'E', ma, effect_lower=0.5, allele_freq=0.95), _matched_ann(1, 'K', 'E', ma, effect_lower=0.9, allele_freq=0.6)], [_formula_set('mut_a', [ma])], min_fraction=self.MIN_FRACTION)
         assert sel[0].frechet_lower == pytest.approx(0.9)
 
         # eps parameter controls member gate and AND acceptance tolerance.

@@ -5,17 +5,19 @@ Tests for codon-aware annotation logic.
 import pytest
 
 from respro.core.annotation import (
-    _annotate_variant_in_feature,
-    _classify_snp_consequence,
     annotate_variants,
     assign_af_bins,
     normalize_mutation,
     reverse_complement,
     translate_codon,
 )
+from respro.core.codons import (
+    annotate_variant_in_feature,
+    classify_snp_consequence,
+)
 from respro.core.combined_snp import (
-    _annotate_combined_snp_codon,
     _compute_codon_frechet_states,
+    annotate_combined_snp_codon,
 )
 from respro.db.models import AnnotatedVariant, CodonState, FeatureRecord, VariantCall
 from tests.helpers.sequence_oracle import (
@@ -69,21 +71,21 @@ class TestReverseComplement:
 
 class TestClassifyConsequence:
     def test_synonymous(self):
-        assert _classify_snp_consequence('A', 'A', 10) == 'synonymous'
+        assert classify_snp_consequence('A', 'A', 10) == 'synonymous'
 
     def test_missense(self):
-        assert _classify_snp_consequence('K', 'E', 10) == 'missense'
+        assert classify_snp_consequence('K', 'E', 10) == 'missense'
 
     def test_nonsense(self):
-        assert _classify_snp_consequence('K', '*', 10) == 'stop_gained'
+        assert classify_snp_consequence('K', '*', 10) == 'stop_gained'
 
     def test_stop_loss(self):
-        assert _classify_snp_consequence('*', 'K', 10) == 'stop_lost'
+        assert classify_snp_consequence('*', 'K', 10) == 'stop_lost'
     def test_start_loss(self):
-        assert _classify_snp_consequence('M', 'G', 0) == 'start_lost'
+        assert classify_snp_consequence('M', 'G', 0) == 'start_lost'
 
     def test_unknown(self):
-        assert _classify_snp_consequence('?', 'K', 10) == 'unknown'
+        assert classify_snp_consequence('?', 'K', 10) == 'unknown'
 
 
 # ─── normalize_mutation ──────────────────────────────────────────────
@@ -370,7 +372,7 @@ class TestAnnotateCombinedSnpCodon:
         variant = VariantCall(chrom='ref', pos=99, ref='A', alt='G', allele_freq=0.9, depth=100)
 
         try:
-            _annotate_combined_snp_codon([variant], feature)
+            annotate_combined_snp_codon([variant], feature)
         except ValueError as exc:
             assert str(exc) == (
                 "Combined SNP annotation requires coding codon index for feature 'split_feature' at "
@@ -396,7 +398,7 @@ class TestAnnotateCombinedSnpCodon:
         ]
 
         try:
-            _annotate_combined_snp_codon(variants, feature)
+            annotate_combined_snp_codon(variants, feature)
         except ValueError as exc:
             assert str(exc) == (
                 "Combined SNP annotation requires coding codon position for feature 'split_feature' at "
@@ -627,7 +629,7 @@ class TestInsertionAnnotation:
         feature = self._fwd_feature()
         # VCF anchor is the preceding nucleotide in genomic 5'->3': boundary after codon 0 -> pos=2.
         var = VariantCall(chrom='c', pos=2, ref='G', alt='GGGG', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.feature_name == 'feature'
         assert ann.codon_pos == 0
@@ -640,7 +642,7 @@ class TestInsertionAnnotation:
         feature = self._fwd_feature()
         # Boundary after codon 1 -> anchor at pos=5.
         var = VariantCall(chrom='c', pos=5, ref='G', alt='GGGG', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'
         assert ann.alt_aa == 'GG'
@@ -650,7 +652,7 @@ class TestInsertionAnnotation:
         """1-nt insertion at codon boundary is annotated as frameshift."""
         feature = self._fwd_feature()
         var = VariantCall(chrom='c', pos=2, ref='G', alt='GG', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'M'
         assert ann.alt_aa == 'MfsX'
@@ -661,7 +663,7 @@ class TestInsertionAnnotation:
         feature = self._fwd_feature()
         # pos=1 is mid-codon for codon 0 under VCF-anchor semantics.
         var = VariantCall(chrom='c', pos=1, ref='T', alt='TGGG', allele_freq=0.9, depth=100)
-        anns = _annotate_variant_in_feature(var, feature)
+        anns = annotate_variant_in_feature(var, feature)
 
         assert len(anns) == 1
         ann = anns[0]
@@ -674,7 +676,7 @@ class TestInsertionAnnotation:
         feature = self._fwd_feature()
         # pos=1 is frame_offset 1 within codon 0; 1-nt payload insertion -> frameshift
         var = VariantCall(chrom='c', pos=1, ref='T', alt='TG', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'M'
         assert ann.alt_aa == 'MfsX'
@@ -685,7 +687,7 @@ class TestInsertionAnnotation:
         feature = self._rev_feature()
         # Boundary after codon 0 on '-' strand maps to genomic anchor pos=5.
         var = VariantCall(chrom='c', pos=5, ref='C', alt='CGGG', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'M'
         assert ann.alt_aa == 'MP'
@@ -700,7 +702,7 @@ class TestInsertionAnnotation:
             chrom='c', pos=5, ref='G', alt='GGGG', allele_freq=0.9, depth=100,
             query_ref_codon='AGG',
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'R'
         assert ann.alt_aa == 'RG'
@@ -718,7 +720,7 @@ class TestInsertionAnnotation:
             chrom='c', pos=5, ref='C', alt='CCCC', allele_freq=0.9, depth=100,
             query_ref_codon='AGG',
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'R'
         assert ann.alt_aa == 'RG'
@@ -742,7 +744,7 @@ class TestDeletionAnnotation:
         feature = self._fwd_feature()
         # Boundary after codon 0 -> anchor at pos=2.
         var = VariantCall(chrom='c', pos=2, ref='GTGG', alt='G', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.feature_name == 'feature'
         assert ann.codon_pos == 0
@@ -755,7 +757,7 @@ class TestDeletionAnnotation:
         feature = self._fwd_feature()
         # Boundary after codon 0, deleting 6-nt payload.
         var = VariantCall(chrom='c', pos=2, ref='GTGGGGT', alt='G', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.codon_pos == 0
         assert ann.ref_aa == 'MWG'
@@ -766,7 +768,7 @@ class TestDeletionAnnotation:
         """1-nt deletion at codon boundary is annotated as frameshift."""
         feature = self._fwd_feature()
         var = VariantCall(chrom='c', pos=2, ref='GT', alt='G', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'M'
         assert ann.alt_aa == 'MfsX'
@@ -777,7 +779,7 @@ class TestDeletionAnnotation:
         feature = self._fwd_feature()
         # pos=1 is frame_offset 1 within codon 0
         var = VariantCall(chrom='c', pos=1, ref='TGGG', alt='T', allele_freq=0.9, depth=100)
-        anns = _annotate_variant_in_feature(var, feature)
+        anns = annotate_variant_in_feature(var, feature)
 
         assert len(anns) == 1
         ann = anns[0]
@@ -790,7 +792,7 @@ class TestDeletionAnnotation:
         feature = self._fwd_feature()
         # pos=1 is frame_offset 1 within codon 0; delete 1 nt payload -> frameshift
         var = VariantCall(chrom='c', pos=1, ref='TG', alt='T', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'M'
         assert ann.alt_aa == 'MfsX'
@@ -804,7 +806,7 @@ class TestDeletionAnnotation:
         )
         # Boundary after codon 0 on '-' strand maps to genomic anchor pos=2.
         var = VariantCall(chrom='c', pos=2, ref='AAAA', alt='A', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'MF'
         assert ann.alt_aa == 'M'
@@ -819,7 +821,7 @@ class TestDeletionAnnotation:
             chrom='c', pos=5, ref='GGGG', alt='G', allele_freq=0.9, depth=100,
             query_ref_codon='AGG',
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'RG'   # anchor from query (R) + deleted G
         assert ann.alt_aa == 'R'
@@ -836,7 +838,7 @@ class TestDeletionAnnotation:
             chrom='c', pos=2, ref='AAAA', alt='A', allele_freq=0.9, depth=100,
             query_ref_codon='AGG',
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'RF'   # anchor R (from query) + deleted F
         assert ann.alt_aa == 'R'
@@ -857,7 +859,7 @@ class TestFrameshiftAnnotation:
     def test_frameshift_insertion_stores_anchor_aa(self) -> None:
         feature = self._fwd_feature()
         var = VariantCall(chrom='c', pos=3, ref='G', alt='GG', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.codon_pos == 1
         assert ann.ref_aa == 'G'   # codon GGG → G
@@ -868,7 +870,7 @@ class TestFrameshiftAnnotation:
     def test_frameshift_deletion_stores_anchor_aa(self) -> None:
         feature = self._fwd_feature()
         var = VariantCall(chrom='c', pos=3, ref='GG', alt='G', allele_freq=0.9, depth=100)
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'
         assert ann.alt_aa == 'GfsX'
@@ -891,7 +893,7 @@ class TestFrameshiftAnnotation:
             chrom='c', pos=3, ref='GG', alt='G', allele_freq=0.9, depth=100,
             query_ref_codon='AGG',
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'R'   # from query, not internal G
         assert ann.alt_aa == 'RfsX'
@@ -928,7 +930,7 @@ class TestQueryCodonSourceBinding:
             chrom='c', pos=4, ref='G', alt='A', allele_freq=0.9, depth=100,
             query_ref_codon='AGG', query_codon_feature_id=1,
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'          # internal CDS
         assert ann.ref_codon == 'AGG'     # query codon (bound)
@@ -944,7 +946,7 @@ class TestQueryCodonSourceBinding:
             chrom='c', pos=4, ref='G', alt='A', allele_freq=0.9, depth=100,
             query_ref_codon='AGG', query_codon_feature_id=2,
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'
         assert ann.ref_codon == 'GGG'
@@ -958,7 +960,7 @@ class TestQueryCodonSourceBinding:
             chrom='c', pos=4, ref='G', alt='A', allele_freq=0.9, depth=100,
             query_ref_codon='AGG',
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'
         assert ann.ref_codon == 'AGG'
@@ -975,7 +977,7 @@ class TestQueryCodonSourceBinding:
             chrom='c', pos=4, ref='G', alt='A', allele_freq=0.9, depth=100,
             query_ref_codon='AGG', query_codon_feature_id=2,
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'
         assert ann.alt_aa == 'E'
@@ -989,7 +991,7 @@ class TestQueryCodonSourceBinding:
             chrom='c', pos=5, ref='G', alt='GGGG', allele_freq=0.9, depth=100,
             query_ref_codon='AGG', query_codon_feature_id=2,
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'   # internal, not R
         assert ann.alt_aa == 'GG'
@@ -1001,7 +1003,7 @@ class TestQueryCodonSourceBinding:
             chrom='c', pos=3, ref='GG', alt='G', allele_freq=0.9, depth=100,
             query_ref_codon='AGG', query_codon_feature_id=2,
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         assert ann.ref_aa == 'G'   # internal, not R
         assert ann.alt_aa == 'GfsX'
@@ -1031,7 +1033,7 @@ class TestQueryCodonSourceBinding:
             query_ref_codon='GCA',   # UL24 frame, would translate to A (bogus ref AA)
             query_codon_feature_id=2,  # bound to the UL24-like feature, not UL23
         )
-        ann = _annotate_variant_in_feature(var, feature)[0]
+        ann = annotate_variant_in_feature(var, feature)[0]
 
         # The foreign codon is rejected; the internal CDS codon GGG → G wins.
         # (Pre-fix this produced ref_aa 'A' from the foreign GCA codon.)
