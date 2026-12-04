@@ -7,7 +7,7 @@ on:
     paths:
       - 'web/**'
       - 'respro/**'
-      - 'tests/cli/**'
+      - 'tests/respro/**'
       - 'tests/backend/**'
       - 'tests/e2e/**'
       - 'tests/helpers/**'
@@ -130,6 +130,6 @@ jobs:
           python -m pip install -c min-constraints.txt -e ".[dev]"
 
       - name: Run CLI smoke tests against minimum dependencies
-        run: pytest tests/cli/cli/test_cli_smoke.py -v
+        run: pytest tests/respro/cli/test_cli_smoke.py -v
 
 

@@ -43,7 +43,7 @@ docs = ['mkdocs>=1.6', 'mkdocs-material>=9.5', 'mkdocs-mermaid2-plugin>=1.1', 'm
 respro = 'respro.cli.main:app'
 
 [tool.pytest.ini_options]
-testpaths = ['tests/cli', 'tests/backend', 'tests/e2e']
+testpaths = ['tests/respro', 'tests/backend', 'tests/e2e']
 addopts = '-v --tb=short'
 
 [tool.ruff]
