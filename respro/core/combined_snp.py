@@ -510,7 +510,7 @@ def _resolve_codon_states(
     return states, 'observed'
 
 
-def _annotate_combined_snp_codon(
+def annotate_combined_snp_codon(
     variants: list[VariantCall],
     feature: FeatureRecord,
     bam_cooccurrence: BamCooccurrence | None = None,
@@ -608,10 +608,6 @@ def _annotate_combined_snp_codon(
             freq_method=freq_method,
         ))
     return annotations
-
-
-# Public alias used by respro.core.annotation (keeps private name available for direct unit tests).
-annotate_combined_snp_codon = _annotate_combined_snp_codon
 
 
 def _dedupe_states_by_aa(states: list[CodonState]) -> list[CodonState]:

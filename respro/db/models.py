@@ -483,14 +483,6 @@ class ProfilingResult:
         return self.references[0].reference_length_nt if self.references else 0
 
     @property
-    def query_sequence(self) -> str:
-        return self.references[0].query_sequence if self.references else ''
-
-    @property
-    def feature_matches(self) -> list[FeatureMatch]:
-        return self.references[0].feature_matches if self.references else []
-
-    @property
     def cds_annotations(self) -> list[AnnotatedVariant]:
         return [a for a in self.annotations if a.feature_name]
 
@@ -512,10 +504,6 @@ class ProfilingResult:
                     hit_annotations.append(ann)
 
         return hit_annotations
-
-    @property
-    def database_hit_count(self) -> int:
-        return len(self.database_hit_annotations)
 
     def summary_dict(self) -> dict:
         """Return a JSON-serializable summary of run metadata and counts."""

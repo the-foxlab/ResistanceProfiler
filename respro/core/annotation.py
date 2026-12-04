@@ -11,7 +11,6 @@ from respro.core.codons import (
     annotate_variant_in_feature,
     assign_af_bins,
     classify_similarity,
-    classify_snp_consequence,
     normalize_mutation,
     reverse_complement,
     translate_codon,
@@ -24,10 +23,6 @@ from respro.core.combined_snp import (
 from respro.db.models import AnnotatedVariant, FeatureRecord, VariantCall
 
 logger = logging.getLogger(__name__)
-
-# Preserve test-imported helper names cleanly without circular imports.
-_annotate_variant_in_feature = annotate_variant_in_feature
-_classify_snp_consequence = classify_snp_consequence
 
 __all__ = [
     'CONSEQUENCE_LABELS',

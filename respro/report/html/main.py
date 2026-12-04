@@ -155,7 +155,6 @@ def build_report_context(
         result,
         display_names=display_names,
         database_hits=database_hits,
-        similarity_entries=similarity_entries,
         project_conn=project_conn,
         drug_alias_map=drug_alias_map,
         formula_hit_annotation_ids=formula_hit_annotation_ids,

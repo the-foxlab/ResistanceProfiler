@@ -16,23 +16,6 @@ from respro.db.models import CoverageGap, FeatureMatch
 logger = logging.getLogger(__name__)
 
 
-def compute_coverage_gaps_from_bam(
-    bam_path: Path,
-    query_name: str,
-    query_sequence: str,
-    matches: list[FeatureMatch],
-    min_depth: int,
-    bam_base_quality_threshold: int = CLI_CONFIG.codon.bam_base_quality_threshold,
-) -> list[CoverageGap]:
-    """Compute non-covered codon stretches for a single-CHROM BAM."""
-    return compute_coverage_gaps_from_bam_multi(
-        bam_path=bam_path,
-        per_chrom={query_name: (query_name, query_sequence, matches)},
-        min_depth=min_depth,
-        bam_base_quality_threshold=bam_base_quality_threshold,
-    )
-
-
 def compute_coverage_gaps_from_bam_multi(
     bam_path: Path,
     per_chrom: dict[str, tuple[str, str, list[FeatureMatch]]],

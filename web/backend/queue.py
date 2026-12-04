@@ -20,7 +20,6 @@ from web.backend.config import (
     sanitize_redis_client_error,
 )
 from web.backend.services.session import get_redis_client, invalidate_redis_pool
-from web.backend.services.session import reset_redis_pool as reset_redis_pool
 
 logger = logging.getLogger(__name__)
 

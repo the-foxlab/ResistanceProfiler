@@ -62,17 +62,6 @@ _LABEL_TO_RANK: dict[str, int] = {
 }
 
 
-class _VocabularyView:
-    """Read-only view over the phenotype rank vocabulary."""
-
-    label_to_rank: dict[str, int] = _LABEL_TO_RANK
-    fallback_labels: dict[int, str] = _FALLBACK_LABELS
-    colours: dict[int, str] = RANK_COLOURS
-
-
-RANK_VOCABULARY = _VocabularyView()
-
-
 def label_to_rank(label: str) -> int | None:
     """Return the integer severity rank for *label*, or ``None`` if unrecognized."""
     return _LABEL_TO_RANK.get(label.strip().lower())
@@ -97,11 +86,6 @@ def most_frequent_label(counts: dict[str, int]) -> str | None:
     if not counts:
         return None
     return min(counts, key=lambda label: (-counts[label], label))
-
-
-def allowed_ranks_for_labels(labels: set[str]) -> set[int]:
-    """Return the set of severity ranks represented in *labels*, ignoring unknown strings."""
-    return {rank for label in labels if (rank := label_to_rank(label)) is not None}
 
 
 def normalize_phenotype_label(raw: str) -> str:
