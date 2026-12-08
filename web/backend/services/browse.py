@@ -9,6 +9,7 @@ from pathlib import Path
 
 from respro.db.algorithms import load_interpretation_algorithms
 from respro.db.models import is_internal_formula_component_drug_name
+from respro.db.project_metadata import parse_metadata_tags
 from respro.db.rules_queries import (
     get_project_summary_for_display,
     list_formula_rules_for_display,
@@ -31,13 +32,6 @@ _METADATA_FIELDS = (
     'license',
     'tsv_checksum',
 )
-
-
-def _parse_metadata_tags(raw: str | None) -> list[str]:
-    """Split stored semicolon-joined ``metadata_tags`` into a list of non-empty tags."""
-    if not raw:
-        return []
-    return [part.strip() for part in raw.split(';') if part.strip()]
 
 
 def list_databases(project_databases_dir: Path) -> dict:
@@ -83,7 +77,7 @@ def list_databases(project_databases_dir: Path) -> dict:
             'has_example': bool(project_row.get('example_fasta')),
             'metadata': {
                 **{k: project_row.get(f'metadata_{k}', '') for k in _METADATA_FIELDS},
-                'tags': _parse_metadata_tags(project_row.get('metadata_tags')),
+                'tags': parse_metadata_tags(project_row.get('metadata_tags')),
             },
             'algorithms': algorithms,
         })

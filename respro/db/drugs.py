@@ -25,26 +25,27 @@ def _reconcile_drug_kind(
     drug_name: str,
     existing_kind: str,
     incoming_kind: str,
-) -> None:
+) -> str:
     """Fall back to neutral ``'drug'`` with one deterministic warning when a drug is reused under a different kind."""
     if is_internal_formula_component_drug_name(drug_name):
         if existing_kind != 'drug':
             conn.execute("UPDATE drug SET kind = 'drug' WHERE id = ?", (drug_id,))
-        return
+        return 'drug'
     if existing_kind == incoming_kind or existing_kind == 'drug':
-        return
+        return existing_kind
     conn.execute("UPDATE drug SET kind = 'drug' WHERE id = ?", (drug_id,))
     logger.warning(
         "Drug %r reused with conflicting kind %r (was %r); setting kind to 'drug'",
         drug_name, incoming_kind, existing_kind,
     )
+    return 'drug'
 
 
 def get_or_create_drug_id(
     conn: sqlite3.Connection,
     project_id: int,
     drug_name: str,
-    drug_cache: dict[str, int],
+    drug_cache: dict[str, tuple[int, str]],
     kind: str = 'drug',
 ) -> int:
     """Return the drug ID for *drug_name* (lowercased), creating a row if absent."""
@@ -55,10 +56,10 @@ def get_or_create_drug_id(
         raise ValueError(f'Unsupported drug kind {kind!r}; expected one of: {accepted}')
 
     if normalized in drug_cache:
-        drug_id = drug_cache[normalized]
-        cached_row = conn.execute('SELECT kind FROM drug WHERE id = ?', (drug_id,)).fetchone()
-        if cached_row is not None:
-            _reconcile_drug_kind(conn, drug_id, normalized, (cached_row[0] or 'drug'), effective_kind)
+        drug_id, cached_kind = drug_cache[normalized]
+        if cached_kind != effective_kind and cached_kind != 'drug':
+            resolved_kind = _reconcile_drug_kind(conn, drug_id, normalized, cached_kind, effective_kind)
+            drug_cache[normalized] = (drug_id, resolved_kind)
         return drug_id
 
     conn.row_factory = sqlite3.Row
@@ -70,8 +71,8 @@ def get_or_create_drug_id(
         drug_id = int(row['id'])
         if row['name'] != normalized:
             conn.execute('UPDATE drug SET name = ? WHERE id = ?', (normalized, drug_id))
-        _reconcile_drug_kind(conn, drug_id, normalized, (row['kind'] or 'drug'), effective_kind)
-        drug_cache[normalized] = drug_id
+        resolved_kind = _reconcile_drug_kind(conn, drug_id, normalized, (row['kind'] or 'drug'), effective_kind)
+        drug_cache[normalized] = (drug_id, resolved_kind)
         return drug_id
 
     cur = conn.execute(
@@ -80,7 +81,7 @@ def get_or_create_drug_id(
     )
     if cur.rowcount == 1 and cur.lastrowid:
         drug_id = int(cur.lastrowid)
-        drug_cache[normalized] = drug_id
+        drug_cache[normalized] = (drug_id, effective_kind)
         return drug_id
 
     row = conn.execute(
@@ -88,8 +89,8 @@ def get_or_create_drug_id(
         (project_id, normalized),
     ).fetchone()
     drug_id = int(row[0])
-    _reconcile_drug_kind(conn, drug_id, normalized, (row[1] or 'drug'), effective_kind)
-    drug_cache[normalized] = drug_id
+    resolved_kind = _reconcile_drug_kind(conn, drug_id, normalized, (row[1] or 'drug'), effective_kind)
+    drug_cache[normalized] = (drug_id, resolved_kind)
     return drug_id
 
 

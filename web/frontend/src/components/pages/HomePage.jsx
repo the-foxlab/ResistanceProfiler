@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 
 import { useOptionalHomeLogic } from '../../DashboardContext';
+import { normalizeMetadataTags } from '../../utils';
 import { useOptionalTourActions } from '../tour/TourContext';
 import analyzeIconSrc from '../../assets/icon-analyze.svg';
 import databaseIconSrc from '../../assets/icon-database.svg';
@@ -58,16 +59,6 @@ function organismListItems(db) {
   return items;
 }
 
-function databaseTags(db) {
-  const raw = db?.metadata?.tags;
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  return raw
-    .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
-    .filter(Boolean);
-}
-
 export function HomePage({ logic: logicProp }) {
   const contextLogic = useOptionalHomeLogic();
   const tourActions = useOptionalTourActions();
@@ -120,7 +111,7 @@ export function HomePage({ logic: logicProp }) {
         ) : (
           <div className="home-db-grid">
             {databases.map((db) => {
-              const tags = databaseTags(db);
+              const tags = normalizeMetadataTags(db?.metadata?.tags);
               return (
                 <Link
                   key={db.id}

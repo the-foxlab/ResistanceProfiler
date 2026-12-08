@@ -476,7 +476,7 @@ def _insert_prepared_atomic_rules(
     publication_lookup_failures: list[str] | None,
 ) -> tuple[int, list[str]]:
     """Insert validated atomic rules and link publications."""
-    drug_cache: dict[str, int] = {}
+    drug_cache: dict[str, tuple[int, str]] = {}
     pub_cache: dict[str, int] = {}
     count = 0
     skipped_duplicates: list[str] = []
@@ -776,7 +776,7 @@ def _insert_prepared_formula_rules(
     publication_lookup_failures: list[str] | None,
 ) -> int:
     """Insert validated formula rules, member links, feature flags, and publications."""
-    drug_cache: dict[str, int] = {}
+    drug_cache: dict[str, tuple[int, str]] = {}
     pub_cache: dict[str, int] = {}
 
     for rule in prepared_rows:

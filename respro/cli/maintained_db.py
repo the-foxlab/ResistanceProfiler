@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from respro.cli.init import init_project
+from respro.db.project_metadata import parse_metadata_tags
 from respro.io.maintained_db import (
     download_database_files,
     fetch_database_metadata,
@@ -99,10 +100,7 @@ def _list_command() -> None:
             if not value:
                 continue
             if key == 'tags':
-                if isinstance(value, list):
-                    text_val = '; '.join(s for v in value if (s := str(v).strip()))
-                else:
-                    text_val = '; '.join(s for v in str(value).split(';') if (s := v.strip()))
+                text_val = '; '.join(parse_metadata_tags(value))
                 if not text_val:
                     continue
             else:

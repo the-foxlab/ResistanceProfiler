@@ -189,3 +189,10 @@ export function formatReportLabel(result) {
 export function selectIndexedItems(items, indices) {
   return [...indices].map((idx) => items[idx]).filter(Boolean);
 }
+
+export function normalizeMetadataTags(tags) {
+  if (!Array.isArray(tags)) {
+    return [];
+  }
+  return tags.map((tag) => (typeof tag === 'string' ? tag.trim() : '')).filter(Boolean);
+}

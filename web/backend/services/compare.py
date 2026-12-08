@@ -240,7 +240,7 @@ def _build_feature_display_names(
     raw_value = project_db_path.strip()
     raw_path = Path(raw_value)
     if raw_path.is_absolute():
-        db_path = raw_path.expanduser().resolve()
+        db_path = raw_path.resolve()
     else:
         # Path-free JSON exports store bare filenames only; reject relative traversal or nested segments.
         if (

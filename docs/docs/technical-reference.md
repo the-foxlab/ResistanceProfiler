@@ -239,6 +239,8 @@ biologically meaningful domain names.
 
 ## 2. Reference matching via minimap2
 
+![Automatic reference selection via inverted minimap2 alignment and exon-only ranking](assets/diagrams/automatic_reference_selection.svg){: .respro-diagram loading=lazy}
+
 ### 2.1 Alignment strategy
 
 ResPro does not re-invent sequence alignment. It delegates to
@@ -1357,7 +1359,7 @@ Every run records two complementary project identifiers plus input/config proven
 - **Project fingerprint (`project_fingerprint`)**: an immutable UUID assigned once at project creation and never changed. Regeneration verifies that the stored UUID matches the active project DB and fails with a hard error on mismatch.
 - **Provenance object (`provenance`)**:
   - `respro_version`: ResistanceProfiler version used for the original profiling run.
-  - `project_content_hash`: deterministic SHA-256 hex digest over the canonical scientific project tables (`reference`, `feature`, `drug`, `resistance_rule`, `resistance_formula_rule`, `resistance_formula_rule_member`, `interpretation_algorithm`), excluding the privacy-minimal `query_reference` cache and `project` timestamps.
+  - `project_content_hash`: deterministic SHA-256 hex digest over the canonical scientific project tables (`reference`, `feature`, `feature_segment`, `drug`, `resistance_rule`, `resistance_formula_rule`, `resistance_formula_rule_member`, `interpretation_algorithm`), excluding the privacy-minimal `query_reference` cache and `project` timestamps.
   - `config_digest`: deterministic SHA-256 hex digest over scientific `CliConfig` sections (`matching`, `similarity`, `codon`, `af_bins`, `af_bins_fasta`, `alignment`) plus CLI cutoffs (`mode`, `min_af`, `min_depth`). Operational settings (`timeouts`, `urls`, `parsing`) do not affect this digest.
   - `inputs`: role-keyed SHA-256 digests (`consensus_fasta` in FASTA mode; `vcf`, `ref_fasta`, and optional `bam` in VCF mode), storing basenames only (`filename` + `sha256`).
 

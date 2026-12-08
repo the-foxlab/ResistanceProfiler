@@ -32,9 +32,10 @@ from respro.db.models import (
 from respro.db.report_queries import load_drug_kind_labels
 from respro.db.results import (
     RESULTS_JSON_FORMAT_VERSION,
-    build_run_provenance,
+    profiled_feature_names,
     project_fingerprint,
     project_updated_at,
+    resolve_run_provenance,
     serialize_variant_result_row,
 )
 from respro.report.html.main import build_report_context, write_html
@@ -153,7 +154,7 @@ def export_results(
         outputs['json'] = write_json(
             result, output_dir / f'{stem}.results.json',
             project_conn=project_conn, project_db_path=project_db_path,
-            provenance=provenance,
+            provenance=provenance, cfg=cfg,
         )
 
     if 'pdf' in requested_formats:
@@ -188,17 +189,12 @@ def write_json(
     project_conn: sqlite3.Connection | None = None,
     project_db_path: Path | None = None,
     provenance: dict[str, Any] | None = None,
+    cfg: CliConfig = CLI_CONFIG,
 ) -> Path:
     """Write a single-run JSON document mirroring the ``results.db`` schema."""
     ref_by_chrom = build_reference_name_by_chrom(result)
-    provenance_payload = (
-        dict(provenance)
-        if provenance is not None
-        else build_run_provenance(
-            project_conn=project_conn,
-            cfg=CLI_CONFIG,
-            mode='fasta' if result.is_fasta_mode else 'vcf',
-        )
+    provenance_payload = resolve_run_provenance(
+        provenance, result=result, project_conn=project_conn, cfg=cfg,
     )
 
     run_payload = {
@@ -273,7 +269,7 @@ def write_json(
             'organism': rg.organism,
             'reference_length_nt': rg.reference_length_nt,
             'query_name': rg.query_name,
-            'profiled_feature_names': sorted({m.feature.name for m in rg.feature_matches}),
+            'profiled_feature_names': profiled_feature_names(rg),
         }
         for rg in result.references
     ]

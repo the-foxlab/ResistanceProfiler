@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 
-import { isPopulated, sanitizeEmailAddress, sanitizeHttpUrl } from '../../../utils';
+import { isPopulated, normalizeMetadataTags, sanitizeEmailAddress, sanitizeHttpUrl } from '../../../utils';
 
 function renderPmidLinks(value) {
   const pmidText = String(value);
@@ -54,9 +54,7 @@ export function DatabaseMetaPanel({ selectedDatabase }) {
     }
 
     const metadata = selectedDatabase.metadata || {};
-    const tags = Array.isArray(metadata.tags)
-      ? metadata.tags.map((tag) => (typeof tag === 'string' ? tag.trim() : '')).filter(Boolean)
-      : [];
+    const tags = normalizeMetadataTags(metadata.tags);
     const entries = [
       { key: 'display_name', label: 'Database name', value: selectedDatabase.display_name },
       { key: 'uuid', label: 'UUID', value: selectedDatabase.uuid },
@@ -92,23 +90,32 @@ export function DatabaseMetaPanel({ selectedDatabase }) {
     return null;
   }
 
+  const hasIdentityRow = Boolean(
+    databaseMeta.name || databaseMeta.schemaVersion || databaseMeta.tags.length > 0,
+  );
+  const hasIdentity = hasIdentityRow || Boolean(databaseMeta.description);
+
   return (
     <section className="database-meta-panel" aria-label="Database information">
-      {databaseMeta.name ? (
+      {hasIdentity ? (
         <div className="database-meta-identity">
-          <div className="database-meta-name-row">
-            <span className="database-meta-name">{databaseMeta.name.value}</span>
-            {databaseMeta.schemaVersion ? (
-              <span className="database-meta-chip" title="Database schema version">
-                v{String(databaseMeta.schemaVersion.value).replace(/^v/i, '')}
-              </span>
-            ) : null}
-            {databaseMeta.tags.map((tag, index) => (
-              <span key={`tag-${index}`} className="database-meta-chip database-meta-tag">
-                {tag}
-              </span>
-            ))}
-          </div>
+          {hasIdentityRow ? (
+            <div className="database-meta-name-row">
+              {databaseMeta.name ? (
+                <span className="database-meta-name">{databaseMeta.name.value}</span>
+              ) : null}
+              {databaseMeta.schemaVersion ? (
+                <span className="database-meta-chip" title="Database schema version">
+                  v{String(databaseMeta.schemaVersion.value).replace(/^v/i, '')}
+                </span>
+              ) : null}
+              {databaseMeta.tags.map((tag, index) => (
+                <span key={`tag-${index}`} className="database-meta-chip database-meta-tag">
+                  {tag}
+                </span>
+              ))}
+            </div>
+          ) : null}
           {databaseMeta.description ? (
             <p className="database-meta-description">{databaseMeta.description.value}</p>
           ) : null}

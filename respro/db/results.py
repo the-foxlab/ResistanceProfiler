@@ -20,6 +20,7 @@ from respro.db.models import (
     FormulaRuleHit,
     ProfilingResult,
     Publication,
+    ReferenceGroup,
     ResistanceRule,
     ResistanceRuleSet,
     ResistanceRuleSetMember,
@@ -33,6 +34,7 @@ RESULTS_JSON_FORMAT_VERSION = RESULTS_SCHEMA_VERSION
 _PROVENANCE_PROJECT_TABLES: tuple[str, ...] = (
     'reference',
     'feature',
+    'feature_segment',
     'drug',
     'resistance_rule',
     'resistance_formula_rule',
@@ -278,6 +280,30 @@ def replace_run_results(
         )
 
 
+def resolve_run_provenance(
+    provenance: dict[str, Any] | None,
+    *,
+    result: ProfilingResult,
+    project_conn: sqlite3.Connection | None,
+    cfg: CliConfig = CLI_CONFIG,
+) -> dict[str, Any]:
+    """Return a shallow copy of *provenance* if supplied, else synthesize default run provenance."""
+    if provenance is not None:
+        return dict(provenance)
+    return build_run_provenance(
+        project_conn=project_conn,
+        cfg=cfg,
+        mode='fasta' if result.is_fasta_mode else 'vcf',
+    )
+
+
+def profiled_feature_names(rg: ReferenceGroup) -> list[str]:
+    """Return sorted unique non-empty stripped feature names profiled for *rg*."""
+    return sorted({
+        name for match in rg.feature_matches if (name := (match.feature.name or '').strip())
+    })
+
+
 def save_run(
     results_conn: sqlite3.Connection,
     project_db_path: Path,
@@ -290,14 +316,8 @@ def save_run(
     fingerprint = project_fingerprint(project_conn)
     updated_at = project_updated_at(project_conn)
     ref_name_by_chrom = {rg.query_name: rg.reference_name for rg in result.references}
-    provenance_payload = (
-        provenance
-        if provenance is not None
-        else build_run_provenance(
-            project_conn=project_conn,
-            cfg=CLI_CONFIG,
-            mode='fasta' if result.is_fasta_mode else 'vcf',
-        )
+    provenance_payload = resolve_run_provenance(
+        provenance, result=result, project_conn=project_conn,
     )
 
     with results_conn:
@@ -340,18 +360,16 @@ def save_run(
             ],
         )
 
-        ref_group_rows: list[tuple[int, int, str, str, str]] = []
-        for group_order, rg in enumerate(result.references):
-            profiled_names = sorted({
-                name for match in rg.feature_matches if (name := (match.feature.name or '').strip())
-            })
-            ref_group_rows.append((
+        ref_group_rows: list[tuple[int, int, str, str, str]] = [
+            (
                 run_id,
                 group_order,
                 rg.reference_name,
                 rg.query_name,
-                json.dumps(profiled_names),
-            ))
+                json.dumps(profiled_feature_names(rg)),
+            )
+            for group_order, rg in enumerate(result.references)
+        ]
         if ref_group_rows:
             results_conn.executemany(
                 'INSERT INTO run_reference_group '

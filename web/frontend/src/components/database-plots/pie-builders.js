@@ -11,17 +11,8 @@ import {
   formatDrugNameWithAlias,
   extractDoiTokens,
   limitPieSlices,
+  resolveDrugKindLabels,
 } from './shared-helpers';
-
-function resolveDrugKindLabels(plotMeta) {
-  const singular = typeof plotMeta?.drug_kind_label === 'string' && plotMeta.drug_kind_label.trim()
-    ? plotMeta.drug_kind_label.trim()
-    : 'Drug';
-  const plural = typeof plotMeta?.drug_kind_plural === 'string' && plotMeta.drug_kind_plural.trim()
-    ? plotMeta.drug_kind_plural.trim()
-    : 'Drugs';
-  return { singular, plural };
-}
 
 function buildCountPie({ key, title, centerLabel, entries, total }) {
   const ordered = entries
@@ -42,10 +33,9 @@ function buildCountPie({ key, title, centerLabel, entries, total }) {
 }
 
 function buildRulesPerDrugPie(rules, aliasLookup, drugLabels) {
-  const unspecified = `Unspecified ${drugLabels.singular.toLowerCase()}`;
   const counts = new Map();
   rules.forEach((rule) => {
-    const drugName = displayValue(rule.drug, unspecified);
+    const drugName = displayValue(rule.drug, drugLabels.unspecified);
     const key = drugName.trim().toLowerCase();
     const entry = counts.get(key) || {
       label: formatDrugNameWithAlias(drugName, aliasLookup),
@@ -64,10 +54,9 @@ function buildRulesPerDrugPie(rules, aliasLookup, drugLabels) {
 }
 
 function buildDoiPerDrugPie(rules, formulaRules, aliasLookup, drugLabels) {
-  const unspecified = `Unspecified ${drugLabels.singular.toLowerCase()}`;
   const counts = new Map();
   combineRules(rules, formulaRules).forEach((rule) => {
-    const drugName = displayValue(rule.drug, unspecified);
+    const drugName = displayValue(rule.drug, drugLabels.unspecified);
     const key = drugName.trim().toLowerCase();
     const entry = counts.get(key) || {
       label: formatDrugNameWithAlias(drugName, aliasLookup),

@@ -10,19 +10,10 @@ import {
   displayValue,
   formatDrugNameWithAlias,
   buildDrugGroupLookup,
+  resolveDrugKindLabels,
 } from './shared-helpers';
 
 const NATURAL_COMPARE_OPTS = { numeric: true, sensitivity: 'base' };
-
-function resolveDrugKindLabels(plotMeta) {
-  const singular = typeof plotMeta?.drug_kind_label === 'string' && plotMeta.drug_kind_label.trim()
-    ? plotMeta.drug_kind_label.trim()
-    : 'Drug';
-  const plural = typeof plotMeta?.drug_kind_plural === 'string' && plotMeta.drug_kind_plural.trim()
-    ? plotMeta.drug_kind_plural.trim()
-    : 'Drugs';
-  return { singular, plural };
-}
 
 export function parseNumericMeasurement(value) {
   if (!isPopulated(value)) {
@@ -251,8 +242,7 @@ export function buildIc50DistributionSections(rules, formulaRules, plotMeta, the
   const organismByReference = buildOrganismByReference(plotMeta);
   const drugAliasLookup = buildDrugAliasLookup(plotMeta);
   const drugLabels = resolveDrugKindLabels(plotMeta);
-  const unspecifiedLabel = `Unspecified ${drugLabels.singular.toLowerCase()}`;
-  const groups = collectIc50ByOrganism(combineRules(rules, formulaRules), organismByReference, unspecifiedLabel);
+  const groups = collectIc50ByOrganism(combineRules(rules, formulaRules), organismByReference, drugLabels.unspecified);
   const globalAxis = computeGlobalIc50Axis(groups);
 
   if (!globalAxis) {
@@ -314,7 +304,6 @@ export function buildScoreDistributionSections(rules, formulaRules, plotMeta, th
   const drugAliasLookup = buildDrugAliasLookup(plotMeta);
   const drugGroupLookup = buildDrugGroupLookup(plotMeta);
   const drugLabels = resolveDrugKindLabels(plotMeta);
-  const unspecifiedLabel = `Unspecified ${drugLabels.singular.toLowerCase()}`;
   const hasDrugGroups = drugGroupLookup.size > 0;
   const allScoreLabels = new Set();
   const groups = new Map();
@@ -331,7 +320,7 @@ export function buildScoreDistributionSections(rules, formulaRules, plotMeta, th
 
     const referenceName = displayValue(rule.reference_name, 'Unknown reference');
     const organism = organismByReference.get(referenceName) || 'Unknown organism';
-    const drugName = displayValue(rule.drug, unspecifiedLabel);
+    const drugName = displayValue(rule.drug, drugLabels.unspecified);
     const scoreGroupName = hasDrugGroups
       ? (drugGroupLookup.get(drugName.trim().toLowerCase()) || 'Ungrouped')
       : 'Score counts';
