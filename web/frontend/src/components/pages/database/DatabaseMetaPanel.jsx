@@ -54,6 +54,9 @@ export function DatabaseMetaPanel({ selectedDatabase }) {
     }
 
     const metadata = selectedDatabase.metadata || {};
+    const tags = Array.isArray(metadata.tags)
+      ? metadata.tags.map((tag) => (typeof tag === 'string' ? tag.trim() : '')).filter(Boolean)
+      : [];
     const entries = [
       { key: 'display_name', label: 'Database name', value: selectedDatabase.display_name },
       { key: 'uuid', label: 'UUID', value: selectedDatabase.uuid },
@@ -69,7 +72,7 @@ export function DatabaseMetaPanel({ selectedDatabase }) {
       { key: 'license', label: 'License', value: metadata.license },
     ].filter((entry) => isPopulated(entry.value));
 
-    if (entries.length === 0) {
+    if (entries.length === 0 && tags.length === 0) {
       return null;
     }
 
@@ -78,6 +81,7 @@ export function DatabaseMetaPanel({ selectedDatabase }) {
     return {
       name: pick('display_name'),
       schemaVersion: pick('schema_version'),
+      tags,
       description: pick('description'),
       specs: SPEC_KEYS.map(pick).filter(Boolean),
       provenance: PROVENANCE_KEYS.map(pick).filter(Boolean),
@@ -99,6 +103,11 @@ export function DatabaseMetaPanel({ selectedDatabase }) {
                 v{String(databaseMeta.schemaVersion.value).replace(/^v/i, '')}
               </span>
             ) : null}
+            {databaseMeta.tags.map((tag, index) => (
+              <span key={`tag-${index}`} className="database-meta-chip database-meta-tag">
+                {tag}
+              </span>
+            ))}
           </div>
           {databaseMeta.description ? (
             <p className="database-meta-description">{databaseMeta.description.value}</p>

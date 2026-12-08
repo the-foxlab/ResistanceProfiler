@@ -33,6 +33,13 @@ _METADATA_FIELDS = (
 )
 
 
+def _parse_metadata_tags(raw: str | None) -> list[str]:
+    """Split stored semicolon-joined ``metadata_tags`` into a list of non-empty tags."""
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(';') if part.strip()]
+
+
 def list_databases(project_databases_dir: Path) -> dict:
     """Return metadata for all valid project databases in *project_databases_dir*."""
     items: list[dict] = []
@@ -74,7 +81,10 @@ def list_databases(project_databases_dir: Path) -> dict:
             'supported_organisms': organisms,
             'mutation_count': mutation_count,
             'has_example': bool(project_row.get('example_fasta')),
-            'metadata': {k: project_row.get(f'metadata_{k}', '') for k in _METADATA_FIELDS},
+            'metadata': {
+                **{k: project_row.get(f'metadata_{k}', '') for k in _METADATA_FIELDS},
+                'tags': _parse_metadata_tags(project_row.get('metadata_tags')),
+            },
             'algorithms': algorithms,
         })
 

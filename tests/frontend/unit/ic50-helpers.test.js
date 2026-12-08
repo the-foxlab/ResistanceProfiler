@@ -220,6 +220,32 @@ describe('buildIc50DistributionSections', () => {
     );
     expect(sections[0].plots[0].points[0].color).toBe('#5eead4');
   });
+
+  it('uses resolved drug_kind_label and drug_kind_plural for yAxisLabel and subtitle', () => {
+    const abMeta = {
+      ...plotMeta,
+      drug_kind_label: 'Antibody',
+      drug_kind_plural: 'Antibodies',
+    };
+    const single = buildIc50DistributionSections(
+      [{ reference_name: 'ref1', drug: 'Nirsevimab', ic50: '10' }],
+      [],
+      abMeta,
+    );
+    expect(single[0].plots[0].yAxisLabel).toBe('Antibody');
+    expect(single[0].plots[0].subtitle).toContain('across 1 antibody');
+
+    const multi = buildIc50DistributionSections(
+      [
+        { reference_name: 'ref1', drug: 'Nirsevimab', ic50: '10' },
+        { reference_name: 'ref1', drug: 'Palivizumab', ic50: '20' },
+      ],
+      [],
+      abMeta,
+    );
+    expect(multi[0].plots[0].yAxisLabel).toBe('Antibody');
+    expect(multi[0].plots[0].subtitle).toContain('across 2 antibodies');
+  });
 });
 
 describe('buildScoreDistributionSections', () => {

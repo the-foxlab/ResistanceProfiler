@@ -51,6 +51,16 @@ supplied reference FASTA and the stored database reference (assumed frequency
 `1.0`, or the remaining uncalled fraction `1 − VCF AF` when a sub-1.0 VCF call
 overlaps that position). The column is omitted in FASTA mode.
 
+### Terminology in HTML and PDF reports
+
+HTML and PDF reports automatically adapt their agent terminology (narrative text, table headers, filter labels, empty states, and the `{Label} Information` tab / `{Label} Summary` section) from the database's `drug.kind` provenance:
+
+- Uniform `antiviral` databases render **Antiviral** / **Antivirals**.
+- Uniform `antibody` databases render **Antibody** / **Antibodies**.
+- `drug`-headed, empty, or mixed-kind databases render **Drug** / **Drugs**.
+
+Regenerated reports (`respro regenerate`) resolve the same labels from the project database. Structured JSON and TSV exports always retain the canonical `drug` column and key names for downstream compatibility.
+
 
 
 ## JSON export (`*.results.json`)

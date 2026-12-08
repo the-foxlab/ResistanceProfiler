@@ -50,7 +50,23 @@ For full column definitions, mutation notation, and combination rule syntax, see
 | `position` | Amino-acid position | File-wide 0-based or 1-based, auto-detected |
 | `reference` | Reference amino acid at position | Checked against reference AA sequence |
 | `mutation` | Alternate amino-acid event token | Normalized to canonical mutation forms |
-| `antiviral` | Drug name | Stored normalized (lowercase) |
+| `drug` / `antiviral` / `antibody` | Agent name (exactly one header) | Exact lowercase match after stripping; stored normalized (lowercase) with header provenance in `drug.kind` |
+
+### Drug column header synonyms (`drug`, `antiviral`, `antibody`)
+
+Both the single-rules TSV and the formula-rules TSV accept **exactly one** of three exact (case-sensitive after trimming whitespace) column headers for the therapeutic agent:
+
+- `drug` → display labels **Drug** / **Drugs**
+- `antiviral` → display labels **Antiviral** / **Antivirals**
+- `antibody` → display labels **Antibody** / **Antibodies**
+
+Rules:
+
+- Missing headers, wrong-case headers (for example `Antiviral`), or TSVs declaring more than one of these columns fail validation before any database writes occur.
+- The matched header is stored verbatim in `drug.kind` (schema version 5).
+- Combining TSVs that use different headers (for example via `respro add`) is allowed. If an existing drug row is reused under a different header — or duplicate case-variant drug rows with differing kinds are merged — ResPro falls back to neutral `kind = 'drug'` and logs one deterministic warning per rewritten drug.
+- Internal formula-component placeholder rows (`__formula_component__`) always keep `kind = 'drug'` and are excluded when resolving database-level display labels.
+- Display labels in HTML/PDF reports and web app database summary/IC50 plots are derived from the distinct non-sentinel `drug.kind` values in the database: a uniform `antiviral` or `antibody` database uses its specific singular/plural label, while a `drug`-only, empty, or mixed-kind database uses **Drug** / **Drugs**. TSV and JSON export schemas always keep the stable `drug` field name.
 
 ### Optional columns
 
@@ -296,7 +312,7 @@ The optional formula TSV defines higher-order resistance rules over atomic `memb
 | Column | Meaning | Constraints |
 |---|---|---|
 | `group_id` | Formula rule identifier | Must be unique across all formula rules |
-| `antiviral` | Drug name | Stored normalized like atomic rules |
+| `drug` / `antiviral` / `antibody` | Agent name (exactly one header) | Same exact-match header rules and `drug.kind` provenance as atomic rules |
 | `expression` | Boolean rule formula | Uses atomic `member_id` values and `AND` / `OR` / `NOT` / `XOR` |
 
 ### Optional columns

@@ -44,5 +44,33 @@ describe('buildSummaryPies', () => {
     expect(byKey['entries-per-organism'].slices.map((s) => [s.label, s.count])).toEqual([
       ['HSV-1', 3],
     ]);
+    expect(byKey['rules-per-drug'].title).toBe('Mutations per Drug');
+    expect(byKey['rules-per-drug'].centerLabel).toBe('drugs');
+    expect(byKey['dois-per-drug'].title).toBe('Publications per Drug');
+  });
+
+  it('uses resolved drug_kind_label and drug_kind_plural from plotMeta while keeping keys stable', () => {
+    const rules = [
+      { reference_name: 'ref1', feature: 'F', drug: 'Nirsevimab', publication: '10.1/a' },
+    ];
+    const abSummary = buildSummaryPies(rules, [], {
+      references: [{ reference_name: 'ref1', reference_organism: 'RSV' }],
+      drug_kind_label: 'Antibody',
+      drug_kind_plural: 'Antibodies',
+    });
+    const abByKey = Object.fromEntries(abSummary.pies.map((pie) => [pie.key, pie]));
+    expect(abByKey['rules-per-drug'].title).toBe('Mutations per Antibody');
+    expect(abByKey['rules-per-drug'].centerLabel).toBe('antibodies');
+    expect(abByKey['dois-per-drug'].title).toBe('Publications per Antibody');
+
+    const avSummary = buildSummaryPies(rules, [], {
+      references: [{ reference_name: 'ref1', reference_organism: 'HSV-1' }],
+      drug_kind_label: 'Antiviral',
+      drug_kind_plural: 'Antivirals',
+    });
+    const avByKey = Object.fromEntries(avSummary.pies.map((pie) => [pie.key, pie]));
+    expect(avByKey['rules-per-drug'].title).toBe('Mutations per Antiviral');
+    expect(avByKey['rules-per-drug'].centerLabel).toBe('antivirals');
+    expect(avByKey['dois-per-drug'].title).toBe('Publications per Antiviral');
   });
 });

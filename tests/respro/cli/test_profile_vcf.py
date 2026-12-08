@@ -601,9 +601,9 @@ class TestFormulaEpsilonOverride:
         rules_tsv = tmp_path / 'rules.tsv'
         rules_tsv.write_text(
             textwrap.dedent("""\
-                feature\treference_identifier\tposition\treference\tmutation\tphenotype\tmember_id
-                gag\ttiny_ref\t1\tK\tE\tunknown\tmut_a
-                gag\ttiny_ref\t2\tA\tT\tunknown\tmut_b
+                feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id
+                gag\ttiny_ref\t1\tK\tE\t\tunknown\tmut_a
+                gag\ttiny_ref\t2\tA\tT\t\tunknown\tmut_b
                 """),
             encoding='utf-8',
         )

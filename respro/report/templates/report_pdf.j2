@@ -6,6 +6,7 @@
   <style>{{ print_css | safe }}</style>
 </head>
 <body>
+  {% set drug_label = context.drug_kind_label or 'Drug' %}
   <div class="page">
     <header class="report-header">
       <div class="header-main">
@@ -62,7 +63,7 @@
     </section>
 
     <section class="section section-drug-summary">
-      <div class="section-title">Drug Summary</div>
+      <div class="section-title">{{ drug_label }} Summary</div>
       {% if context.summary.has_narrative and context.summary.narrative %}<p class="drug-summary-text">{{ context.summary.narrative | safe }}</p>{% endif %}
       <article class="panel">
         {% if context.summary.drug_rows %}
@@ -90,7 +91,7 @@
               {% if context.summary.has_drug_class %}
               <th>Class</th>
               {% endif %}
-              <th>Drug</th>
+              <th>{{ drug_label }}</th>
               <th>Hits</th>
               {% if context.summary.has_assessment %}
               {% for ml in context.summary.method_labels %}
@@ -138,7 +139,7 @@
           </tbody>
         </table>
         {% else %}
-        <p class="empty">No drug interpretation rows available.</p>
+        <p class="empty">No {{ drug_label | lower }} interpretation rows available.</p>
         {% endif %}
       </article>
     </section>

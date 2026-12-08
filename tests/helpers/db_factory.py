@@ -19,6 +19,7 @@ def build_project_db(
     insert_project_row: bool = True,
     example_fasta: str = '',
     description: str | None = None,
+    metadata_tags: str = '',
     references: list[dict[str, Any]] | None = None,
     rules: list[dict[str, Any]] | None = None,
     algorithms: list[tuple[str, str]] | None = None,
@@ -44,9 +45,9 @@ def build_project_db(
             uid = project_uuid if project_uuid is not None else str(uuid.uuid4())
             desc = f'Description for {name}' if description is None else description
             conn.execute(
-                'INSERT INTO project (name, schema_version, uuid, example_fasta, metadata_description) '
-                'VALUES (?, ?, ?, ?, ?)',
-                (name, schema_version, uid, example_fasta, desc),
+                'INSERT INTO project (name, schema_version, uuid, example_fasta, metadata_description, metadata_tags) '
+                'VALUES (?, ?, ?, ?, ?, ?)',
+                (name, schema_version, uid, example_fasta, desc, metadata_tags),
             )
 
         feature_ids: dict[tuple[str, str], int] = {}
@@ -100,7 +101,10 @@ def build_project_db(
         for rule in rules or []:
             drug_name = rule['drug']
             if drug_name not in drug_ids:
-                conn.execute('INSERT INTO drug (project_id, name) VALUES (?, ?)', (1, drug_name))
+                conn.execute(
+                    'INSERT INTO drug (project_id, name, kind) VALUES (?, ?, ?)',
+                    (1, drug_name, rule.get('drug_kind', 'drug')),
+                )
                 drug_ids[drug_name] = int(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
 
             feat_spec = rule.get('feature')

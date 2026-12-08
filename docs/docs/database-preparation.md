@@ -108,16 +108,18 @@ For detailed column and mutation token requirements, see [Rules TSV Format](rule
 
 `respro init --metadata` accepts a JSON file that fills in project metadata fields when the database is created. The top-level value must be an object.
 
-**Supported keys:** `maintainers`, `contact`, `publication_pmid`, `website`, `description`, `maintainer_update`, `license`, `tsv_checksum`.
+**Supported keys:** `maintainers`, `contact`, `publication_pmid`, `website`, `description`, `maintainer_update`, `license`, `tsv_checksum`, `tags`.
 
-A few common aliases are accepted: `maintainer` → `maintainers`, `publication` and `pmid` → `publication_pmid`, `maintainer update` → `maintainer_update`, `tsv checksum` → `tsv_checksum`.
+A few common aliases are accepted: `maintainer` → `maintainers`, `publication` and `pmid` → `publication_pmid`, `maintainer update` → `maintainer_update`, `tsv checksum` → `tsv_checksum`, `tag` → `tags`.
 
 **Value rules:**
 
 - `maintainers` — a string or a list of strings.
+- `tags` (alias `tag`) — optional; either a semicolon-separated string (e.g. `"HIV; clinical"`) or a list of strings (e.g. `["HIV", "clinical"]`). Entries are trimmed, empty entries are dropped, author casing is preserved, and list items containing `;` are rejected with a validation error. Tags are stored joined with `'; '` and surfaced in `respro manage database --info`, `respro databases --list`, `/api/databases` (`metadata.tags`), and as chips on the web app's home cards and database metadata header.
 - `publication_pmid` — digits only.
 - All other supported fields — strings.
 - Empty values are ignored; unknown keys are rejected.
+- Metadata fields (including `tags`) are **init-only and immutable**: `respro add` does not modify stored metadata. To change tags or other metadata fields, rebuild the database with `respro init --overwrite`.
 
 When a PMID is provided, ResPro tries to resolve the DOI automatically from PubMed.
 
@@ -133,6 +135,7 @@ Example metadata file:
   "maintainer update": "2026-04-21",
   "license": "CC-BY-4.0",
   "tsv checksum": "sha256:abc123",
+  "tags": ["HIV", "clinical"],
   "interpretation_algorithms": [
     {
       "name": "drug_interpretation",
@@ -207,4 +210,4 @@ See [Interpretation Algorithms](algorithms.md) for the complete schema, threshol
 }
 ```
 
-Algorithms are validated at `respro init` time and stored in the project database. If a database was created with an older incompatible schema, rebuild it with `respro init`.
+Algorithms are validated at `respro init` time and stored in the project database. Project databases use **schema version 5** (which adds `project.metadata_tags` and `drug.kind`); if a database was created with an older incompatible schema (such as schema version 4), opening it fails fast with a schema mismatch error and it must be rebuilt with `respro init --overwrite`.

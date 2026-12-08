@@ -29,6 +29,7 @@ _META_FIELDS = (
     ('website', 'Website'),
     ('license', 'License'),
     ('maintainer_update', 'Last updated'),
+    ('tags', 'Tags'),
     ('publication_pmid', 'Publication PMID'),
 )
 
@@ -92,14 +93,23 @@ def _list_command() -> None:
 
         lines = Text()
         lines.append('database_name: ', style='bold cyan')
-        lines.append(f'{db_name}\n', style='bold white')
+        lines.append(db_name, style='bold white')
         for key, label in _META_FIELDS:
             value = meta.get(key)
             if not value:
                 continue
-            text_val = ', '.join(str(v) for v in value) if isinstance(value, list) else str(value)
+            if key == 'tags':
+                if isinstance(value, list):
+                    text_val = '; '.join(s for v in value if (s := str(v).strip()))
+                else:
+                    text_val = '; '.join(s for v in str(value).split(';') if (s := v.strip()))
+                if not text_val:
+                    continue
+            else:
+                text_val = ', '.join(str(v) for v in value) if isinstance(value, list) else str(value)
+            lines.append('\n')
             lines.append(f'{label}: ', style='dim')
-            lines.append(text_val if key == 'publication_pmid' else f'{text_val}\n')
+            lines.append(text_val)
         console.print(Panel(lines, expand=False))
 
 

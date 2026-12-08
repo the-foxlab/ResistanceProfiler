@@ -28,6 +28,7 @@ from respro.db.models import (
     ResistanceRule,
     ResistanceRuleSet,
 )
+from respro.db.report_queries import load_drug_kind_labels
 from respro.db.results import (
     project_fingerprint,
     project_updated_at,
@@ -545,10 +546,17 @@ def _build_pdf_summary_context(
     header = context.get('header', {})
     drug_table = summary.get('drug_table', {})
     drug_rows = _build_pdf_drug_rows(drug_table)
+    if 'drug_kind_label' in context and 'drug_kind_plural' in context:
+        drug_kind_label = context['drug_kind_label']
+        drug_kind_plural = context['drug_kind_plural']
+    else:
+        drug_kind_label, drug_kind_plural = load_drug_kind_labels(project_conn)
 
     return {
         'title': context.get('title', 'Resistance profile summary'),
         'is_multi_species': bool(context.get('is_multi_species')),
+        'drug_kind_label': drug_kind_label,
+        'drug_kind_plural': drug_kind_plural,
         'header': {
             'title': header.get('title', 'Resistance profile summary'),
             'meta_primary': header.get('meta_primary', ''),

@@ -14,6 +14,16 @@ import {
 
 const NATURAL_COMPARE_OPTS = { numeric: true, sensitivity: 'base' };
 
+function resolveDrugKindLabels(plotMeta) {
+  const singular = typeof plotMeta?.drug_kind_label === 'string' && plotMeta.drug_kind_label.trim()
+    ? plotMeta.drug_kind_label.trim()
+    : 'Drug';
+  const plural = typeof plotMeta?.drug_kind_plural === 'string' && plotMeta.drug_kind_plural.trim()
+    ? plotMeta.drug_kind_plural.trim()
+    : 'Drugs';
+  return { singular, plural };
+}
+
 export function parseNumericMeasurement(value) {
   if (!isPopulated(value)) {
     return null;
@@ -80,7 +90,7 @@ export function buildLogTicks(minValue, maxValue) {
   };
 }
 
-function collectIc50ByOrganism(allRules, organismByReference) {
+function collectIc50ByOrganism(allRules, organismByReference, unspecifiedLabel = 'Unspecified drug') {
   const groups = new Map();
 
   allRules.forEach((rule) => {
@@ -91,7 +101,7 @@ function collectIc50ByOrganism(allRules, organismByReference) {
     }
 
     const group = groups.get(organism);
-    const drug = displayValue(rule.drug, 'Unspecified drug');
+    const drug = displayValue(rule.drug, unspecifiedLabel);
     if (!group.byDrug.has(drug)) {
       group.byDrug.set(drug, { ic50Values: [], foldValues: [], skippedIc50: 0, skippedFold: 0 });
     }
@@ -153,7 +163,13 @@ function computeGlobalIc50Axis(groups) {
   };
 }
 
-function buildOrganismIc50Plot(group, drugAliasLookup, globalAxis, theme = currentTheme()) {
+function buildOrganismIc50Plot(
+  group,
+  drugAliasLookup,
+  globalAxis,
+  theme = currentTheme(),
+  drugLabels = { singular: 'Drug', plural: 'Drugs' },
+) {
   const palette = pieColorsForTheme(theme);
   const drugEntries = Array.from(group.byDrug.entries())
     .map(([drug, bucket]) => {
@@ -208,16 +224,20 @@ function buildOrganismIc50Plot(group, drugAliasLookup, globalAxis, theme = curre
     ? (singleMetric === 'IC₅₀' ? 'IC₅₀ (µM, log scale)' : `${singleMetric} (log scale)`)
     : 'IC₅₀ (µM, log scale) / Fold IC₅₀ (log scale)';
 
+  const countWord = drugEntries.length === 1
+    ? drugLabels.singular.toLowerCase()
+    : drugLabels.plural.toLowerCase();
+
   return {
     kind: 'ic50-distribution',
     key: `ic50::${group.organism}`,
     title: group.organism,
-    subtitle: `Log-scaled ${subtitleMetricHint} distribution across ${drugEntries.length} drug(s)`,
+    subtitle: `Log-scaled ${subtitleMetricHint} distribution across ${drugEntries.length} ${countWord}`,
     footer: skippedNonPositive > 0
       ? `${skippedNonPositive} non-positive value(s) were ignored for log-scale plotting`
       : 'Each point is one rule-level measurement',
     xAxisLabel: xAxisUnitLabel,
-    yAxisLabel: 'Drug',
+    yAxisLabel: drugLabels.singular,
     ...globalAxis,
     yDomain: [0.5, drugEntries.length + 0.5],
     yTicks: drugEntries.map((_, idx) => idx + 1),
@@ -230,7 +250,9 @@ export function buildIc50DistributionSections(rules, formulaRules, plotMeta, the
   // Build one strip-plot per organism with one y-lane per drug and log-scaled IC50 on x.
   const organismByReference = buildOrganismByReference(plotMeta);
   const drugAliasLookup = buildDrugAliasLookup(plotMeta);
-  const groups = collectIc50ByOrganism(combineRules(rules, formulaRules), organismByReference);
+  const drugLabels = resolveDrugKindLabels(plotMeta);
+  const unspecifiedLabel = `Unspecified ${drugLabels.singular.toLowerCase()}`;
+  const groups = collectIc50ByOrganism(combineRules(rules, formulaRules), organismByReference, unspecifiedLabel);
   const globalAxis = computeGlobalIc50Axis(groups);
 
   if (!globalAxis) {
@@ -238,7 +260,7 @@ export function buildIc50DistributionSections(rules, formulaRules, plotMeta, the
   }
 
   const plots = Array.from(groups.values())
-    .map((group) => buildOrganismIc50Plot(group, drugAliasLookup, globalAxis, theme))
+    .map((group) => buildOrganismIc50Plot(group, drugAliasLookup, globalAxis, theme, drugLabels))
     .filter(Boolean)
     .sort((a, b) => a.title.localeCompare(b.title));
 
@@ -291,6 +313,8 @@ export function buildScoreDistributionSections(rules, formulaRules, plotMeta, th
   const organismByReference = buildOrganismByReference(plotMeta);
   const drugAliasLookup = buildDrugAliasLookup(plotMeta);
   const drugGroupLookup = buildDrugGroupLookup(plotMeta);
+  const drugLabels = resolveDrugKindLabels(plotMeta);
+  const unspecifiedLabel = `Unspecified ${drugLabels.singular.toLowerCase()}`;
   const hasDrugGroups = drugGroupLookup.size > 0;
   const allScoreLabels = new Set();
   const groups = new Map();
@@ -307,7 +331,7 @@ export function buildScoreDistributionSections(rules, formulaRules, plotMeta, th
 
     const referenceName = displayValue(rule.reference_name, 'Unknown reference');
     const organism = organismByReference.get(referenceName) || 'Unknown organism';
-    const drugName = displayValue(rule.drug, 'Unspecified drug');
+    const drugName = displayValue(rule.drug, unspecifiedLabel);
     const scoreGroupName = hasDrugGroups
       ? (drugGroupLookup.get(drugName.trim().toLowerCase()) || 'Ungrouped')
       : 'Score counts';

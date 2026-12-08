@@ -13,7 +13,7 @@ from respro.db.models import (
     ResistanceRuleSetMember,
     is_internal_formula_component_drug_name,
 )
-from respro.db.report_queries import load_drug_alias_map, load_drug_class_map
+from respro.db.report_queries import load_drug_alias_map, load_drug_class_map, load_drug_kind_labels
 
 logger = logging.getLogger(__name__)
 
@@ -398,11 +398,14 @@ def list_plot_metadata_for_display(
             'reference_display_name': f'{display_id} ({organism})' if organism else display_id,
         })
 
+    drug_kind_label, drug_kind_plural = load_drug_kind_labels(conn)
     return {
         'references': references,
         'features': [dict(row) for row in feature_rows],
         'drug_aliases': load_drug_alias_map(conn),
         'drug_groups': load_drug_class_map(conn),
+        'drug_kind_label': drug_kind_label,
+        'drug_kind_plural': drug_kind_plural,
     }
 
 
@@ -412,7 +415,8 @@ def get_project_summary_for_display(conn: sqlite3.Connection) -> dict:
         'SELECT id, name, uuid, created_at, schema_version, '
         'metadata_maintainers, metadata_contact, metadata_publication_pmid, '
         'metadata_publication_doi, metadata_website, metadata_description, '
-        'metadata_maintainer_update, metadata_license, metadata_tsv_checksum, example_fasta '
+        'metadata_maintainer_update, metadata_license, metadata_tsv_checksum, '
+        'metadata_tags, example_fasta '
         'FROM project ORDER BY id LIMIT 1'
     ).fetchone()
     if row is None:

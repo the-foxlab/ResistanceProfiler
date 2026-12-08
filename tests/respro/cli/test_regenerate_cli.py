@@ -308,10 +308,39 @@ class TestRegenerate:
         for html in (live_html, list(out_db.glob('*.html'))[0].read_text(), list(out_json.glob('*.html'))[0].read_text()):
             assert 'TestDrug' in html and 'OtherDrug' in html and 'Drugs assessed as sensitive:' in html
 
+    def test_regenerate_uses_resolved_drug_kind_labels(
+        self, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
+    ) -> None:
+        gb = write_genbank(tmp_path / 'ab.gb', [{
+            'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ,
+            'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
+        }])
+        rt = tmp_path / 'ab_rules.tsv'
+        rt.write_text(
+            'feature\treference_identifier\tposition\treference\tmutation\tantibody\tphenotype\n'
+            'gag\ttiny_ref\t2\tK\tE\tNirsevimab\tresistant\n',
+            encoding='utf-8',
+        )
+        pdb = tmp_path / 'ab.db'
+        init_project(db_path=pdb, name='ab-proj', genbank_paths=[gb], rules_tsv=rt, additional_info=False)
+
+        rdb = tmp_path / 'results.db'
+        pout = _run_profile(pdb, sample_vcf, sample_ref_fasta, rdb, tmp_path, '--export', 'json')
+        json_path = list(pout.glob('*.results.json'))[0]
+
+        out_db, out_json = tmp_path / 'regen_ab_db', tmp_path / 'regen_ab_json'
+        assert runner.invoke(app, ['regenerate', '--results-db', str(rdb), '--run-id', '1', '--project', str(pdb), '--output', str(out_db)]).exit_code == 0
+        assert runner.invoke(app, ['regenerate', '--json', str(json_path), '--project', str(pdb), '--output', str(out_json)]).exit_code == 0
+
+        for html in (list(out_db.glob('*.html'))[0].read_text(), list(out_json.glob('*.html'))[0].read_text()):
+            assert 'data-tab="drug-information"' in html
+            assert 'Antibody Information' in html
+            assert '<h2 class="summary-tile-title">Antibody Interpretation</h2>' in html
+
     def test_regenerate_preserves_frechet_formula_frequency_and_bin(self, tmp_path: Path) -> None:
         gb = write_genbank(tmp_path / 'tiny.gb', [{'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ, 'features': [{'feature': 'gag', 'protein': 'Pol', 'start': 1, 'end': 87, 'strand': '+'}]}])
         rt = tmp_path / 'rules.tsv'
-        rt.write_text('feature\treference_identifier\tposition\treference\tmutation\tphenotype\tmember_id\ngag\ttiny_ref\t1\tK\tE\tunknown\tmut_a\ngag\ttiny_ref\t2\tA\tT\tunknown\tmut_b\n')
+        rt.write_text('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id\ngag\ttiny_ref\t1\tK\tE\t\tunknown\tmut_a\ngag\ttiny_ref\t2\tA\tT\t\tunknown\tmut_b\n')
         ft = tmp_path / 'formula.tsv'
         ft.write_text('group_id\tantiviral\texpression\tphenotype\nformula_1\tComboDrug\tmut_a AND mut_b\tresistant\n')
         pdb = tmp_path / 'proj.db'

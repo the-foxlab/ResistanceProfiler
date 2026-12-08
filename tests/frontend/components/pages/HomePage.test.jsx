@@ -164,6 +164,48 @@ describe('HomePage database showcase', () => {
     expect(card.querySelectorAll('.home-db-organisms li')).toHaveLength(2);
     expect(card.querySelector('.home-db-more')).toBeNull();
   });
+
+  it('renders tag chips below the database name when tags are set and omits them when unset', () => {
+    renderHome({
+      databases: [
+        {
+          id: 'db-tagged',
+          display_name: 'Tagged DRG',
+          supported_organisms: ['HIV-1'],
+          mutation_count: 12,
+          metadata: { tags: ['HIV', 'clinical'] },
+        },
+        {
+          id: 'db-empty-tags',
+          display_name: 'Empty Tags DRG',
+          supported_organisms: ['HSV-1'],
+          mutation_count: 5,
+          metadata: { tags: [] },
+        },
+        {
+          id: 'db-no-tags',
+          display_name: 'Untagged DRG',
+          supported_organisms: ['RSV'],
+          mutation_count: 3,
+          metadata: {},
+        },
+      ],
+    });
+
+    const taggedCard = screen.getByRole('heading', { name: 'Tagged DRG' }).closest('a');
+    const tagRow = taggedCard.querySelector('.home-db-tags');
+    expect(tagRow).not.toBeNull();
+    const chips = tagRow.querySelectorAll('.database-meta-chip');
+    expect(Array.from(chips, (el) => el.textContent)).toEqual(['HIV', 'clinical']);
+
+    const emptyCard = screen.getByRole('heading', { name: 'Empty Tags DRG' }).closest('a');
+    expect(emptyCard.querySelector('.home-db-tags')).toBeNull();
+    expect(emptyCard.querySelector('.home-db-tag')).toBeNull();
+
+    const untaggedCard = screen.getByRole('heading', { name: 'Untagged DRG' }).closest('a');
+    expect(untaggedCard.querySelector('.home-db-tags')).toBeNull();
+    expect(untaggedCard.querySelector('.home-db-tag')).toBeNull();
+  });
 });
 
 describe('HomePage trust notices', () => {

@@ -85,6 +85,25 @@ class TestPdfTemplateAndSummaryHelpers:
         )
         assert pdf_ctx['summary']['has_narrative'] is False
 
+    def test_pdf_template_renders_resolved_drug_kind_labels_and_empty_state(self) -> None:
+        conn = _alg_conn({'name': 'drug_interpretation', 'method': 'by_phenotype'})
+        conn.execute('CREATE TABLE drug (id INTEGER PRIMARY KEY, name TEXT, alias TEXT, kind TEXT, pubchem_url TEXT, description TEXT, structure_url TEXT)')
+        conn.execute("INSERT INTO drug (name, alias, kind, pubchem_url, description, structure_url) VALUES ('nirsevimab', '', 'antibody', '', '', '')")
+        conn.commit()
+        try:
+            env = Environment(loader=BaseLoader(), autoescape=True)
+            pdf_ctx = _build_pdf_summary_context(_sample_result(), None, conn, None, None)
+            rendered = env.from_string(_load_pdf_template_text()).render(context=pdf_ctx, print_css='')
+            assert '<div class="section-title">Antibody Summary</div>' in rendered
+            assert '<th>Antibody</th>' in rendered
+
+            empty_res = ProfilingResult(project_name='p', sample_name='s', vcf_name='s.vcf')
+            empty_ctx = _build_pdf_summary_context(empty_res, None, conn, None, None)
+            rendered_empty = env.from_string(_load_pdf_template_text()).render(context=empty_ctx, print_css='')
+            assert 'No antibody interpretation rows available.' in rendered_empty
+        finally:
+            conn.close()
+
 
 class TestBuildPdfDrugRows:
     """Field mapping and badge-class normalization in _build_pdf_drug_rows."""

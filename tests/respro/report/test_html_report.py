@@ -1053,3 +1053,143 @@ class TestHtmlRenderingHardeningAndConfig:
     def test_publication_url_fallback_and_encoding(self) -> None:
         assert _publication_url(Publication(id=0, doi='   ', title='', pubmed_id=' 12345 ', raw_input='')) == 'https://pubmed.ncbi.nlm.nih.gov/12345/'
         assert _publication_url(Publication(id=0, doi='10.1000/a b#c', title='', pubmed_id='', raw_input='')) == 'https://doi.org/10.1000/a%20b%23c'
+
+
+class TestDrugKindReportSurfaces:
+    """Resolved singular/plural drug-kind labels across HTML report tabs, narrative, tables, and exports."""
+
+    @staticmethod
+    def _kind_conn(
+        drug_rows: list[tuple[str, str]],
+        *configs: dict,
+    ) -> sqlite3.Connection:
+        extra_sql: list[tuple[str, tuple]] = [
+            ('CREATE TABLE project (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, uuid TEXT, updated_at TEXT)', ()),
+            ("INSERT INTO project (name, uuid, updated_at) VALUES ('Test', 'fixed-uuid', '2026-01-01 00:00:00')", ()),
+            ('CREATE TABLE drug (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, alias TEXT, kind TEXT, pubchem_url TEXT, description TEXT, structure_url TEXT)', ()),
+            *[
+                ("INSERT INTO drug (name, alias, kind, pubchem_url, description, structure_url) VALUES (?, '', ?, '', '', '')", (name, kind))
+                for name, kind in drug_rows
+            ],
+        ]
+        return _alg_conn(*configs, extra_sql=extra_sql)
+
+    @pytest.mark.parametrize(
+        ('drug_rows', 'expected_singular', 'expected_plural'),
+        [
+            ([('acyclovir', 'antiviral'), ('__formula_component__', 'drug')], 'Antiviral', 'Antivirals'),
+            ([('nirsevimab', 'antibody'), ('__formula_component__', 'drug')], 'Antibody', 'Antibodies'),
+            ([('acyclovir', 'antiviral'), ('nirsevimab', 'antibody')], 'Drug', 'Drugs'),
+        ],
+        ids=['antiviral', 'antibody', 'mixed-fallback'],
+    )
+    def test_html_report_renders_resolved_labels_and_keeps_drug_tab_id_stable(
+        self,
+        drug_rows: list[tuple[str, str]],
+        expected_singular: str,
+        expected_plural: str,
+    ) -> None:
+        conn = self._kind_conn(
+            drug_rows,
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+            {'name': 'drug_groups', 'groups': {'ClassA': ['DrugA']}},
+        )
+        try:
+            res = _make_result()
+            ctx = build_report_context(res, project_conn=conn)
+            html = render_html(res, project_conn=conn)
+        finally:
+            conn.close()
+
+        assert ctx['drug_kind_label'] == expected_singular
+        assert ctx['drug_kind_plural'] == expected_plural
+        info_tab = ctx['tabs'][-1]
+        assert info_tab == {'id': 'drug-information', 'label': f'{expected_singular} Information'}
+
+        assert 'data-tab="drug-information"' in html
+        assert f'{expected_singular} Information' in html
+        assert 'id="tab-drug-information"' in html
+        assert f'<h2 class="summary-tile-title">{expected_singular} Interpretation</h2>' in html
+        assert f'<th>{expected_singular}</th>' in html
+        assert f'<summary>{expected_singular} class</summary>' in html
+        assert f'<summary>{expected_singular}</summary>' in html
+        assert f'{expected_singular} sensitivity data' in html
+        assert f'{expected_plural} assessed as resistant:' in html
+        assert f'for 1 {expected_singular.lower()}.' in html
+
+    def test_html_narrative_plural_no_algorithm_and_empty_states_use_resolved_labels(self) -> None:
+        # 1. Plural count with 2 antibodies + assessed section
+        feat = make_feature(name='f', protein='F')
+        ann = make_annotation(
+            make_variant(chrom='ref', pos=3), feature_name='f', codon_pos=2, af_bin='high',
+            rule_matches=[
+                make_rule(id=1, feature_name='f', drug_name='Ab1', reference_identifier='ref', position=2),
+                make_rule(id=2, feature_name='f', drug_name='Ab2', reference_identifier='ref', position=2),
+            ],
+        )
+        two_ab = make_profiling_result(
+            project_name='T', organism='RSV', reference_name='ref', reference_length_nt=1000,
+            total_variants=1, variants_in_cds=1, resistance_hits=2, annotations=[ann],
+            feature_matches=[make_match(feat)],
+        )
+        conn_assessed = self._kind_conn(
+            [('ab1', 'antibody'), ('ab2', 'antibody')],
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+        )
+        try:
+            html_assessed = render_html(two_ab, project_conn=conn_assessed)
+        finally:
+            conn_assessed.close()
+        assert 'for 2 antibodies.' in html_assessed
+        assert 'Antibodies assessed as resistant:' in html_assessed
+
+        # 2. No final drug_interpretation algorithm configured (only drug_groups)
+        conn_no_alg = self._kind_conn(
+            [('ab1', 'antibody')],
+            {'name': 'drug_groups', 'groups': {'mAbs': ['Ab1']}},
+        )
+        try:
+            ctx_no_alg = build_report_context(two_ab, project_conn=conn_no_alg)
+        finally:
+            conn_no_alg.close()
+        assert 'no final antibody interpretation algorithm is configured.' in ctx_no_alg['summary']['narrative']
+
+        # 3. Empty result -> no in-scope plural narrative and empty Drug Information tab
+        empty_res = make_profiling_result(
+            project_name='T', organism='RSV', reference_name='ref', reference_length_nt=1000,
+            total_variants=0, variants_in_cds=0, resistance_hits=0, annotations=[],
+            feature_matches=[make_match(feat)],
+        )
+        conn_empty = self._kind_conn(
+            [('ab1', 'antibody')],
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+        )
+        try:
+            html_empty = render_html(empty_res, project_conn=conn_empty)
+        finally:
+            conn_empty.close()
+        assert 'no in-scope antibodies were available for interpretation.' in html_empty
+        assert 'No detected antibodies were found for this sample.' in html_empty
+
+    def test_tsv_and_json_export_headers_remain_unchanged_for_antibody_db(self, tmp_path: Path) -> None:
+        from respro.report.non_html_exports import export_results
+
+        res = _make_result()
+        conn_drug = self._kind_conn([('druga', 'drug')])
+        conn_ab = self._kind_conn([('druga', 'antibody')])
+        try:
+            out_drug = export_results(
+                res, tmp_path / 'drug', project_conn=conn_drug,
+                extra_export_formats={'tsv', 'json'}, output_html_path=tmp_path / 'drug' / 's.report.html',
+            )
+            out_ab = export_results(
+                res, tmp_path / 'ab', project_conn=conn_ab,
+                extra_export_formats={'tsv', 'json'}, output_html_path=tmp_path / 'ab' / 's.report.html',
+            )
+        finally:
+            conn_drug.close()
+            conn_ab.close()
+
+        assert out_drug['tsv'].read_text().splitlines()[0] == out_ab['tsv'].read_text().splitlines()[0]
+        assert '\tdrug\t' in out_ab['tsv'].read_text().splitlines()[0]
+        assert json.loads(out_drug['json'].read_text()) == json.loads(out_ab['json'].read_text())

@@ -197,3 +197,41 @@ class TestLoadDrugAliasMap:
         conn.commit()
         assert 'formulaonly' in load_in_scope_drug_names(conn, {1})
         conn.close()
+
+
+class TestLoadDrugKindLabels:
+    """Tests for load_drug_kind_labels()."""
+
+    def test_returns_default_for_none_or_missing_table(self, memory_db: sqlite3.Connection) -> None:
+        from respro.db.report_queries import load_drug_kind_labels
+
+        assert load_drug_kind_labels(None) == ('Drug', 'Drugs')
+        assert load_drug_kind_labels(memory_db) == ('Drug', 'Drugs')
+
+    @pytest.mark.parametrize(
+        ('rows', 'expected'),
+        [
+            ([], ('Drug', 'Drugs')),
+            ([('__formula_component__', 'drug')], ('Drug', 'Drugs')),
+            ([('acyclovir', 'antiviral'), ('__formula_component__', 'drug')], ('Antiviral', 'Antivirals')),
+            ([('nirsevimab', 'antibody'), ('__formula_component__', 'drug')], ('Antibody', 'Antibodies')),
+            ([('acyclovir', 'drug')], ('Drug', 'Drugs')),
+            ([('acyclovir', 'antiviral'), ('nirsevimab', 'antibody')], ('Drug', 'Drugs')),
+            ([('acyclovir', 'antiviral'), ('foscarnet', 'drug')], ('Drug', 'Drugs')),
+            ([('unknown_agent', 'custom')], ('Drug', 'Drugs')),
+        ],
+        ids=[
+            'empty', 'sentinel-only', 'uniform-antiviral-with-sentinel',
+            'uniform-antibody-with-sentinel', 'uniform-drug',
+            'mixed-antiviral-antibody', 'mixed-antiviral-drug', 'unknown-kind',
+        ],
+    )
+    def test_resolves_display_labels_from_non_sentinel_kinds(
+        self, memory_db: sqlite3.Connection, rows: list[tuple[str, str]], expected: tuple[str, str],
+    ) -> None:
+        from respro.db.report_queries import load_drug_kind_labels
+
+        memory_db.execute('CREATE TABLE drug (id INTEGER PRIMARY KEY, name TEXT, kind TEXT)')
+        memory_db.executemany('INSERT INTO drug (name, kind) VALUES (?, ?)', rows)
+        memory_db.commit()
+        assert load_drug_kind_labels(memory_db) == expected

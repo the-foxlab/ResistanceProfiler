@@ -9,7 +9,7 @@ from pathlib import Path
 
 from respro.utils.files import require_file
 
-PROJECT_SCHEMA_VERSION = 4
+PROJECT_SCHEMA_VERSION = 5
 RESULTS_SCHEMA_VERSION = 1
 
 PROJECT_SCHEMA_SQL = """\
@@ -28,8 +28,9 @@ CREATE TABLE IF NOT EXISTS project (
     metadata_maintainer_update TEXT NOT NULL DEFAULT '',
     metadata_license TEXT NOT NULL DEFAULT '',
     metadata_tsv_checksum TEXT NOT NULL DEFAULT '',
+    metadata_tags TEXT NOT NULL DEFAULT '',
     example_fasta TEXT NOT NULL DEFAULT '',
-    schema_version INTEGER NOT NULL DEFAULT 4
+    schema_version INTEGER NOT NULL DEFAULT 5
 );
 
 CREATE TABLE IF NOT EXISTS reference (
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS drug (
     description TEXT    DEFAULT '',
     structure_url TEXT    DEFAULT '',
     pubchem_lookup_failed INTEGER DEFAULT 0,
+    kind        TEXT    NOT NULL DEFAULT 'drug',
     UNIQUE(project_id, name)
 );
 

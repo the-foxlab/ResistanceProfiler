@@ -58,6 +58,16 @@ function organismListItems(db) {
   return items;
 }
 
+function databaseTags(db) {
+  const raw = db?.metadata?.tags;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
+    .filter(Boolean);
+}
+
 export function HomePage({ logic: logicProp }) {
   const contextLogic = useOptionalHomeLogic();
   const tourActions = useOptionalTourActions();
@@ -109,30 +119,42 @@ export function HomePage({ logic: logicProp }) {
           <p className="home-db-empty">No databases are currently available.</p>
         ) : (
           <div className="home-db-grid">
-            {databases.map((db) => (
-              <Link
-                key={db.id}
-                to="/databases"
-                className="home-db-card"
-                aria-label={`Open ${db.display_name || db.id} in Databases`}
-                onClick={() => setSelectedDatabaseId?.(db.id)}
-              >
-                <h3>{db.display_name || db.id}</h3>
-                <ul className="home-db-organisms" aria-label={`${db.display_name || db.id} supported species`}>
-                  {organismListItems(db).map((item, index) => (
-                    <li key={`${db.id}-${index}`} className={item.muted ? 'home-db-more' : undefined}>
-                      {item.label}
-                    </li>
-                  ))}
-                </ul>
-                <footer className="home-db-meta">
-                  <span><b>{db.mutation_count ?? 0}</b> rules</span>
-                  {db.metadata?.maintainer_update && (
-                    <span>Updated <time dateTime={db.metadata.maintainer_update}>{db.metadata.maintainer_update}</time></span>
+            {databases.map((db) => {
+              const tags = databaseTags(db);
+              return (
+                <Link
+                  key={db.id}
+                  to="/databases"
+                  className="home-db-card"
+                  aria-label={`Open ${db.display_name || db.id} in Databases`}
+                  onClick={() => setSelectedDatabaseId?.(db.id)}
+                >
+                  <h3>{db.display_name || db.id}</h3>
+                  {tags.length > 0 && (
+                    <div className="home-db-tags" aria-label={`${db.display_name || db.id} tags`}>
+                      {tags.map((tag, index) => (
+                        <span key={`${db.id}-tag-${index}`} className="database-meta-chip home-db-tag">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
                   )}
-                </footer>
-              </Link>
-            ))}
+                  <ul className="home-db-organisms" aria-label={`${db.display_name || db.id} supported species`}>
+                    {organismListItems(db).map((item, index) => (
+                      <li key={`${db.id}-${index}`} className={item.muted ? 'home-db-more' : undefined}>
+                        {item.label}
+                      </li>
+                    ))}
+                  </ul>
+                  <footer className="home-db-meta">
+                    <span><b>{db.mutation_count ?? 0}</b> rules</span>
+                    {db.metadata?.maintainer_update && (
+                      <span>Updated <time dateTime={db.metadata.maintainer_update}>{db.metadata.maintainer_update}</time></span>
+                    )}
+                  </footer>
+                </Link>
+              );
+            })}
           </div>
         )}
       </section>

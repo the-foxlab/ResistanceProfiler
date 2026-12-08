@@ -412,4 +412,31 @@ describe('standalone HTML report.js regressions', () => {
       URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
+
+  it('activates #tab-drug-information when clicking a renamed drug-information tab button', async () => {
+    document.body.innerHTML = `
+      <nav class="report-tabs">
+        <button class="tab-button active" data-tab="summary">Summary</button>
+        <button class="tab-button" data-tab="drug-information">Antibody Information</button>
+      </nav>
+      <main class="report-main">
+        <div id="tab-summary" class="tab-content active"></div>
+        <div id="tab-drug-information" class="tab-content"></div>
+      </main>
+    `;
+
+    await withReportDomCleanup(async () => {
+      const script = fs.readFileSync(REPORT_JS_PATH, 'utf8');
+      window.eval(script);
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+
+      const abButton = document.querySelector('[data-tab="drug-information"]');
+      expect(abButton.textContent).toBe('Antibody Information');
+      abButton.click();
+
+      expect(abButton.classList.contains('active')).toBe(true);
+      expect(document.getElementById('tab-drug-information').classList.contains('active')).toBe(true);
+      expect(document.getElementById('tab-summary').classList.contains('active')).toBe(false);
+    });
+  });
 });
