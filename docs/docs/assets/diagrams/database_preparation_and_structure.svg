@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="680" viewBox="0 0 1120 680">
+  <rect x="0" y="0" width="1120" height="680" fill="#ffffff"/>
+  <text x="32.0" y="36.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">Project Database Preparation &amp; Relational Structure</text>
+  <text x="32.0" y="55.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#475569">Building a versioned SQLite project database (respro init / respro add, schema_version = 5) from GenBank files, rules TSVs, and metadata</text>
+  <line x1="32.0" y1="66.0" x2="1088.0" y2="66.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="32.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">A</text>
+  <text x="52.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Database Preparation Pipeline (respro init / respro add)</text>
+  <rect x="32.0" y="106.0" width="234.0" height="152.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.0" y="106.0" width="234.0" height="24.0" rx="5.0" fill="#dfeeee" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.6" y="124.0" width="232.8" height="6.0" rx="0.0" fill="#dfeeee" stroke="none"/>
+  <line x1="32.0" y1="130.0" x2="266.0" y2="130.0" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="42.0" y="122.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#164e52">1. Curated Inputs</text>
+  <text x="43.0" y="146.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• GenBank file(s) (--genbank)</text>
+  <text x="43.0" y="161.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  CDS, mat_peptide, exons</text>
+  <text x="43.0" y="177.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Atomic rules TSV (--rules)</text>
+  <text x="43.0" y="192.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Formula rules TSV (optional)</text>
+  <text x="43.0" y="208.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Metadata JSON (--metadata):</text>
+  <text x="43.0" y="223.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  tags, citation, algorithms</text>
+  <text x="43.0" y="239.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Example FASTA (--example)</text>
+  <rect x="296.0" y="106.0" width="240.0" height="152.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="296.0" y="106.0" width="240.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="296.6" y="124.0" width="238.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="296.0" y1="130.0" x2="536.0" y2="130.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="306.0" y="122.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">2. Feature Extraction</text>
+  <text x="307.0" y="146.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• 0-based half-open [start, end)</text>
+  <text x="307.0" y="161.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• codon_start = GB value − 1</text>
+  <text x="307.0" y="177.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Coding 5′→3′ nt_sequence</text>
+  <text x="307.0" y="192.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  (RC for − strand features)</text>
+  <text x="307.0" y="208.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Pre-translated aa_sequence</text>
+  <text x="307.0" y="223.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Ordered feature_segments</text>
+  <text x="307.0" y="239.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Link mat_peptide → parent CDS</text>
+  <rect x="566.0" y="106.0" width="248.0" height="152.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="566.0" y="106.0" width="248.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="566.6" y="124.0" width="246.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="566.0" y1="130.0" x2="814.0" y2="130.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="576.0" y="122.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">3. Validation &amp; Normalisation</text>
+  <text x="577.0" y="146.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Auto-detect 1- vs 0-based pos</text>
+  <text x="577.0" y="161.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  against stored aa_sequence</text>
+  <text x="577.0" y="177.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Normalise tokens (V, *, fsX,</text>
+  <text x="577.0" y="192.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  F50FGG, FGG50F, INS_any)</text>
+  <text x="577.0" y="208.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Strict phenotype rank (1–5)</text>
+  <text x="577.0" y="223.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Canonicalise formula ASTs</text>
+  <text x="577.0" y="239.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Set feature.has_rules = 1</text>
+  <rect x="844.0" y="106.0" width="244.0" height="152.0" rx="5.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="844.0" y="106.0" width="244.0" height="24.0" rx="5.0" fill="#dce7f5" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="844.6" y="124.0" width="242.8" height="6.0" rx="0.0" fill="#dce7f5" stroke="none"/>
+  <line x1="844.0" y1="130.0" x2="1088.0" y2="130.0" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="854.0" y="122.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#1e3a5f">4. Enrichment &amp; Atomic Commit</text>
+  <text x="855.0" y="146.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Drug enrichment fallback:</text>
+  <text x="855.0" y="161.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  PubChem CID → SID → Wikipedia</text>
+  <text x="855.0" y="177.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  (404 → pubchem_lookup_failed)</text>
+  <text x="855.0" y="192.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• PubMed / CrossRef DOI lookup</text>
+  <text x="855.0" y="208.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Assign immutable project UUID</text>
+  <text x="855.0" y="223.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Write temp DB → atomic replace</text>
+  <text x="855.0" y="239.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Dry-run via respro add --validate</text>
+  <line x1="266.0" y1="182.0" x2="290.8" y2="182.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="296.0,182.0 289.2,185.1 289.2,178.9" fill="#334155"/>
+  <line x1="536.0" y1="182.0" x2="560.8" y2="182.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="566.0,182.0 559.2,185.1 559.2,178.9" fill="#334155"/>
+  <line x1="814.0" y1="182.0" x2="838.8" y2="182.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="844.0,182.0 837.2,185.1 837.2,178.9" fill="#334155"/>
+  <line x1="32.0" y1="278.0" x2="1088.0" y2="278.0" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="32.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">B</text>
+  <text x="52.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">SQLite Project Database Structure (respro/db/schema.py — PROJECT_SCHEMA_VERSION = 5)</text>
+  <rect x="32.0" y="318.0" width="214.0" height="114.0" rx="4.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.0" y="318.0" width="214.0" height="24.0" rx="4.0" fill="#dfeeee" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.6" y="336.0" width="212.8" height="6.0" rx="0.0" fill="#dfeeee" stroke="none"/>
+  <line x1="32.0" y1="342.0" x2="246.0" y2="342.0" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="42.0" y="334.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#164e52">project</text>
+  <text x="43.0" y="358.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id, name, uuid</text>
+  <text x="43.0" y="371.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   schema_version = 5</text>
+  <text x="43.0" y="385.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   metadata_* , metadata_tags</text>
+  <text x="43.0" y="399.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   example_fasta</text>
+  <text x="43.0" y="413.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   created_at / updated_at</text>
+  <rect x="278.0" y="318.0" width="206.0" height="114.0" rx="4.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="278.0" y="318.0" width="206.0" height="24.0" rx="4.0" fill="#dce7f5" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="278.6" y="336.0" width="204.8" height="6.0" rx="0.0" fill="#dce7f5" stroke="none"/>
+  <line x1="278.0" y1="342.0" x2="484.0" y2="342.0" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="288.0" y="334.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#1e3a5f">reference</text>
+  <text x="289.0" y="358.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id</text>
+  <text x="289.0" y="371.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">FK project_id → project</text>
+  <text x="289.0" y="385.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   name, accession</text>
+  <text x="289.0" y="399.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   organism, taxonomy</text>
+  <text x="289.0" y="413.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   length</text>
+  <rect x="516.0" y="318.0" width="266.0" height="114.0" rx="4.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="516.0" y="318.0" width="266.0" height="24.0" rx="4.0" fill="#dce7f5" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="516.6" y="336.0" width="264.8" height="6.0" rx="0.0" fill="#dce7f5" stroke="none"/>
+  <line x1="516.0" y1="342.0" x2="782.0" y2="342.0" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="526.0" y="334.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#1e3a5f">feature</text>
+  <text x="527.0" y="358.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id | FK reference_id</text>
+  <text x="527.0" y="371.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   name, feature_type (CDS/mat)</text>
+  <text x="527.0" y="385.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   start, end, strand, codon_start</text>
+  <text x="527.0" y="399.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   nt_sequence, aa_sequence</text>
+  <text x="527.0" y="413.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   parent_feature_name, has_rules</text>
+  <rect x="814.0" y="318.0" width="274.0" height="114.0" rx="4.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="814.0" y="318.0" width="274.0" height="24.0" rx="4.0" fill="#dce7f5" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="814.6" y="336.0" width="272.8" height="6.0" rx="0.0" fill="#dce7f5" stroke="none"/>
+  <line x1="814.0" y1="342.0" x2="1088.0" y2="342.0" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="824.0" y="334.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#1e3a5f">feature_segment</text>
+  <text x="825.0" y="358.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id</text>
+  <text x="825.0" y="371.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">FK feature_id → feature</text>
+  <text x="825.0" y="385.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   segment_index (5′→3′ order)</text>
+  <text x="825.0" y="399.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   start, end (genomic exons)</text>
+  <text x="825.0" y="413.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   supports spliced CDS genes</text>
+  <line x1="246.0" y1="374.0" x2="272.8" y2="374.0" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="278.0,374.0 271.2,377.1 271.2,370.9" fill="#4a6b9c"/>
+  <text x="262.0" y="367.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.6" font-weight="bold" fill="#475569">1:N</text>
+  <line x1="484.0" y1="374.0" x2="510.8" y2="374.0" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="516.0,374.0 509.2,377.1 509.2,370.9" fill="#4a6b9c"/>
+  <text x="500.0" y="367.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.6" font-weight="bold" fill="#475569">1:N</text>
+  <line x1="782.0" y1="374.0" x2="808.8" y2="374.0" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="814.0,374.0 807.2,377.1 807.2,370.9" fill="#4a6b9c"/>
+  <text x="798.0" y="367.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.6" font-weight="bold" fill="#475569">1:N</text>
+  <rect x="32.0" y="464.0" width="214.0" height="108.0" rx="4.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="32.0" y="464.0" width="214.0" height="24.0" rx="4.0" fill="#fdeac6" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="32.6" y="482.0" width="212.8" height="6.0" rx="0.0" fill="#fdeac6" stroke="none"/>
+  <line x1="32.0" y1="488.0" x2="246.0" y2="488.0" stroke="#d97706" stroke-width="1.0"/>
+  <text x="42.0" y="480.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#92400e">drug</text>
+  <text x="43.0" y="504.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id | FK project_id</text>
+  <text x="43.0" y="517.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   name, alias, kind</text>
+  <text x="43.0" y="531.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   pubchem_cid / url</text>
+  <text x="43.0" y="545.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   description, structure_url</text>
+  <text x="43.0" y="559.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   pubchem_lookup_failed</text>
+  <rect x="278.0" y="464.0" width="246.0" height="108.0" rx="4.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="278.0" y="464.0" width="246.0" height="24.0" rx="4.0" fill="#fdeac6" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="278.6" y="482.0" width="244.8" height="6.0" rx="0.0" fill="#fdeac6" stroke="none"/>
+  <line x1="278.0" y1="488.0" x2="524.0" y2="488.0" stroke="#d97706" stroke-width="1.0"/>
+  <text x="288.0" y="480.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#92400e">resistance_rule</text>
+  <text x="289.0" y="504.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id | FK feature_id, drug_id</text>
+  <text x="289.0" y="517.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   external_id (unique)</text>
+  <text x="289.0" y="531.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   position (0-based), ref, mut</text>
+  <text x="289.0" y="545.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   phenotype, clinical_phenotype</text>
+  <text x="289.0" y="559.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   ic50, fold_ic50, score, source</text>
+  <rect x="556.0" y="464.0" width="270.0" height="108.0" rx="4.0" fill="#f5f1fa" stroke="#7c3aed" stroke-width="1.2"/>
+  <rect x="556.0" y="464.0" width="270.0" height="24.0" rx="4.0" fill="#ebe3fa" stroke="#7c3aed" stroke-width="1.2"/>
+  <rect x="556.6" y="482.0" width="268.8" height="6.0" rx="0.0" fill="#ebe3fa" stroke="none"/>
+  <line x1="556.0" y1="488.0" x2="826.0" y2="488.0" stroke="#7c3aed" stroke-width="1.0"/>
+  <text x="566.0" y="480.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#4c1d95">resistance_formula_rule</text>
+  <text x="567.0" y="504.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id | FK drug_id, formula_id</text>
+  <text x="567.0" y="517.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   normalized_expression (AST)</text>
+  <text x="567.0" y="531.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   phenotype, ic50, fold_ic50, score</text>
+  <text x="567.0" y="545.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">Link: resistance_formula_rule_member</text>
+  <text x="567.0" y="559.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   (formula_rule_id → rule_id)</text>
+  <rect x="858.0" y="464.0" width="230.0" height="108.0" rx="4.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="858.0" y="464.0" width="230.0" height="24.0" rx="4.0" fill="#d6efe0" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="858.6" y="482.0" width="228.8" height="6.0" rx="0.0" fill="#d6efe0" stroke="none"/>
+  <line x1="858.0" y1="488.0" x2="1088.0" y2="488.0" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="868.0" y="480.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.6" font-weight="bold" fill="#14532d">publication</text>
+  <text x="869.0" y="504.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">PK id | doi, pubmed_id</text>
+  <text x="869.0" y="517.8" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   title, first_author, year</text>
+  <text x="869.0" y="531.6" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">   journal, raw_input</text>
+  <text x="869.0" y="545.4" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">Links: rule_publication &amp;</text>
+  <text x="869.0" y="559.2" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#334155">  formula_rule_publication</text>
+  <rect x="32.0" y="592.0" width="492.0" height="66.0" rx="4.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <text x="43.0" y="611.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#0f172a">interpretation_algorithm   (FK project_id → project)</text>
+  <text x="43.0" y="628.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.4" font-weight="normal" fill="#334155">algorithm_name: drug_interpretation | drug_groups | drug_alias | effect_as_resistant</text>
+  <text x="43.0" y="643.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.4" font-weight="normal" fill="#334155">config_json: validated methods, breakpoints, groups, and per-reference overrides</text>
+  <rect x="556.0" y="592.0" width="532.0" height="66.0" rx="4.0" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="567.0" y="611.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#334155">Privacy-Minimal Alignment Cache   (query_reference → query_feature_mapping)</text>
+  <text x="567.0" y="628.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.4" font-weight="normal" fill="#334155">query_reference: SHA-256 sequence checksum only (no FASTA headers or raw sequences)</text>
+  <text x="567.0" y="643.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.4" font-weight="normal" fill="#334155">query_feature_mapping: FK feature_id, cigar, intron_intervals, strand, identity, coverage</text>
+  <line x1="139.0" y1="432.0" x2="139.0" y2="458.8" stroke="#d97706" stroke-width="1.3"/>
+  <polygon points="139.0,464.0 135.9,457.2 142.1,457.2" fill="#d97706"/>
+  <text x="147.0" y="452.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.6" font-weight="bold" fill="#475569">1:N</text>
+  <polyline points="32.0,406.0 18.0,406.0 18.0,625.0 26.8,625.0" fill="none" stroke="#334155" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="32.0,625.0 25.2,628.1 25.2,621.9" fill="#334155"/>
+  <line x1="246.0" y1="518.0" x2="272.8" y2="518.0" stroke="#d97706" stroke-width="1.3"/>
+  <polygon points="278.0,518.0 271.2,521.1 271.2,514.9" fill="#d97706"/>
+  <polyline points="568.0,432.0 568.0,448.0 401.0,448.0 401.0,458.8" fill="none" stroke="#4a6b9c" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="401.0,464.0 397.9,457.2 404.1,457.2" fill="#4a6b9c"/>
+  <line x1="524.0" y1="518.0" x2="550.8" y2="518.0" stroke="#7c3aed" stroke-width="1.3"/>
+  <polygon points="556.0,518.0 549.2,521.1 549.2,514.9" fill="#7c3aed"/>
+  <text x="540.0" y="510.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.3" font-weight="bold" fill="#4c1d95">M:N</text>
+  <line x1="826.0" y1="518.0" x2="852.8" y2="518.0" stroke="#1e8449" stroke-width="1.3"/>
+  <polygon points="858.0,518.0 851.2,521.1 851.2,514.9" fill="#1e8449"/>
+  <text x="842.0" y="510.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.3" font-weight="bold" fill="#14532d">M:N</text>
+  <polyline points="740.0,432.0 740.0,448.0 1102.0,448.0 1102.0,625.0 1093.2,625.0" fill="none" stroke="#64748b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4,3"/>
+  <polygon points="1088.0,625.0 1094.8,621.9 1094.8,628.1" fill="#64748b"/>
+</svg>

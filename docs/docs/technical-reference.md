@@ -78,9 +78,15 @@ flowchart TD
   CURATED --> ALGO
 ```
 
+### Package architecture (`respro/`)
+
+![High-level package architecture of respro/](assets/diagrams/respro_architecture.svg){: .respro-diagram loading=lazy}
+
 ---
 
 ## 1. Database construction & representation choices
+
+![Project database preparation pipeline and SQLite schema structure](assets/diagrams/database_preparation_and_structure.svg){: .respro-diagram loading=lazy}
 
 ### 1.1 GenBank as the source of truth
 
@@ -384,6 +390,8 @@ gapped pairwise alignment between the internal CDS and the query region using
 the CIGAR, then walks the alignment codon by codon to emit nucleotide-level
 `VariantCall` records.
 
+![FASTA consensus to internal reference remapping and variant emission](assets/diagrams/fasta_to_reference_remap.svg){: .respro-diagram loading=lazy}
+
 **Gapped string reconstruction.** The CIGAR is expanded into two equal-length
 strings (`aligned_ref` and `aligned_query`) with `-` gap characters. Leading
 and trailing unaligned CDS bases (when coverage < 100%) are represented as
@@ -429,6 +437,8 @@ two clear paths:
   vs overlapping calls, and surgically resolves only the overlapping calls in a
   local window — keeping untouched reference mismatches at AF 1.0 and partially
   covered ones at their residual AF.
+
+![VCF and supplied reference to internal reference remapping](assets/diagrams/vcf_to_reference_remap.svg){: .respro-diagram loading=lazy}
 
 #### Per-allele sample states
 
@@ -593,6 +603,8 @@ nucleotide-level variant calls and produces amino-acid-level consequences. Both
 FASTA and VCF modes converge on the same annotation function — the input
 representation is identical by design.
 
+![Codon-level effect inference for single variants and multiple SNPs in one codon](assets/diagrams/codon_effects_single_and_multi_snp.svg){: .respro-diagram loading=lazy}
+
 ### 5.1 Single-SNP annotation
 
 For a SNP at CDS position $c$ within a feature:
@@ -675,6 +687,8 @@ This is the **no-BAM path**: it is taken when no alignment file is supplied
 (`--bam` omitted), so only the marginal VCF allele frequencies are available.
 When a BAM is supplied, the exact co-occurrence path of [§5.4](#54-bam-based-exact-co-occurrence)
 is used instead and the Fréchet bounds are not computed.
+
+![Co-occurrence resolution via Fréchet intersection bounds vs. BAM read-backed phasing](assets/diagrams/frechet_bounds_and_bam_phasing.svg){: .respro-diagram loading=lazy}
 
 #### 5.3.1 The mathematical problem
 
@@ -990,6 +1004,8 @@ At profiling time, each formula rule is evaluated against the set of matched ato
 
 ## 7. Rule matching
 
+![Comparison to atomic and combinatorial resistance rules and drug interpretation](assets/diagrams/rule_and_combinatorial_matching.svg){: .respro-diagram loading=lazy}
+
 ### 7.1 Single-rule matching
 
 Single rules are indexed by `(feature_name, codon_pos)` and matched against
@@ -1181,6 +1197,8 @@ missing allele is fully present.
 ---
 
 ## 10. Coverage assessment
+
+![Coverage assessment across FASTA consensus and VCF/BAM modes](assets/diagrams/coverage_assessment.svg){: .respro-diagram loading=lazy}
 
 ### 10.1 FASTA mode
 

@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="660" viewBox="0 0 1120 660">
+  <rect x="0" y="0" width="1120" height="660" fill="#ffffff"/>
+  <text x="32.0" y="36.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">VCF + Supplied Reference to Internal Reference Remapping</text>
+  <text x="32.0" y="55.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#475569">Reconciling sample VCF calls with supplied-vs-internal reference differences while preserving allele frequency mass and haplotype links</text>
+  <line x1="32.0" y1="66.0" x2="1088.0" y2="66.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <rect x="32.0" y="88.0" width="215.0" height="108.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.0" y="88.0" width="215.0" height="24.0" rx="5.0" fill="#dfeeee" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.6" y="106.0" width="213.8" height="6.0" rx="0.0" fill="#dfeeee" stroke="none"/>
+  <line x1="32.0" y1="112.0" x2="247.0" y2="112.0" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="42.0" y="104.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#164e52">1. Inputs</text>
+  <text x="43.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">• Sample VCF (POS, REF, ALT,</text>
+  <text x="43.0" y="142.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">  AF, record_id, alt_id)</text>
+  <text x="43.0" y="157.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">• Supplied Ref FASTA</text>
+  <text x="43.0" y="171.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">• Project DB internal CDS</text>
+  <rect x="280.0" y="88.0" width="240.0" height="108.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="280.0" y="88.0" width="240.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="280.6" y="106.0" width="238.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="280.0" y1="112.0" x2="520.0" y2="112.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="290.0" y="104.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">2. Align &amp; Validate</text>
+  <text x="291.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">• Align supplied ref → CDS</text>
+  <text x="291.0" y="142.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">  (mappy, strand, strip introns)</text>
+  <text x="291.0" y="157.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">• Verify VCF REF == supplied</text>
+  <text x="291.0" y="171.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#334155">• Check span &amp; Σ AF ≤ 1.0</text>
+  <rect x="556.0" y="102.0" width="178.0" height="80.0" rx="5.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="567.0" y="121.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#92400e">References differ?</text>
+  <text x="567.0" y="138.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">Check alignment columns</text>
+  <text x="567.0" y="152.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">for supplied ≠ internal</text>
+  <text x="567.0" y="167.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">or ref insertions</text>
+  <rect x="786.0" y="84.0" width="302.0" height="52.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.2"/>
+  <text x="797.0" y="103.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#14532d">Fast Path (identical references)</text>
+  <text x="797.0" y="120.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Remap VCF coordinates directly → internal VariantCall</text>
+  <rect x="786.0" y="146.0" width="302.0" height="56.0" rx="5.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="797.0" y="165.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#1e3a5f">Divergent Path (supplied ≠ internal)</text>
+  <text x="797.0" y="182.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Extract baseline ref mismatches (AF = 1.0), partition</text>
+  <text x="797.0" y="196.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">VCF calls into direct vs. overlapping (detailed below)</text>
+  <line x1="247.0" y1="142.0" x2="274.8" y2="142.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="280.0,142.0 273.2,145.1 273.2,138.9" fill="#334155"/>
+  <line x1="520.0" y1="142.0" x2="550.8" y2="142.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="556.0,142.0 549.2,145.1 549.2,138.9" fill="#334155"/>
+  <polyline points="734.0,126.0 758.0,126.0 758.0,110.0 780.8,110.0" fill="none" stroke="#1e8449" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="786.0,110.0 779.2,113.1 779.2,106.9" fill="#1e8449"/>
+  <text x="746.0" y="106.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#14532d">No</text>
+  <polyline points="734.0,158.0 758.0,158.0 758.0,174.0 780.8,174.0" fill="none" stroke="#4a6b9c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="786.0,174.0 779.2,177.1 779.2,170.9" fill="#4a6b9c"/>
+  <text x="744.0" y="189.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#1e3a5f">Yes</text>
+  <line x1="32.0" y1="222.0" x2="1088.0" y2="222.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="32.0" y="246.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">A</text>
+  <text x="52.0" y="246.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Surgical Overlap Resolution When Supplied Reference Differs From Internal Reference</text>
+  <text x="44.0" y="294.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" fill="#1e3a5f">Internal Ref CDS:</text>
+  <text x="44.0" y="330.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" fill="#164e52">Supplied Ref:</text>
+  <text x="44.0" y="372.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" fill="#92400e">Sample VCF Calls:</text>
+  <text x="220.0" y="270.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Codon 1</text>
+  <text x="300.0" y="270.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Codon 2</text>
+  <text x="380.0" y="270.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Codon 3</text>
+  <text x="460.0" y="270.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Codon 4</text>
+  <rect x="185.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="196.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="209.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="220.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">T</text>
+  <rect x="233.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="244.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">G</text>
+  <rect x="265.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="276.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="289.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="300.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="313.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="324.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="345.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="356.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">T</text>
+  <rect x="369.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="380.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">T</text>
+  <rect x="393.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="404.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">T</text>
+  <rect x="425.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="436.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">C</text>
+  <rect x="449.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="460.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">C</text>
+  <rect x="473.0" y="278.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="484.0" y="294.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">G</text>
+  <rect x="185.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="196.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">A</text>
+  <rect x="209.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="220.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">T</text>
+  <rect x="233.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="244.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">G</text>
+  <rect x="265.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.1"/>
+  <text x="276.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#991b1b">G</text>
+  <rect x="289.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.1"/>
+  <text x="300.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#991b1b">C</text>
+  <rect x="313.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="324.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">A</text>
+  <rect x="345.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="356.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">T</text>
+  <rect x="369.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="380.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">T</text>
+  <rect x="393.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="404.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">T</text>
+  <rect x="425.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="436.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">C</text>
+  <rect x="449.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="460.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">C</text>
+  <rect x="473.0" y="314.0" width="22.0" height="24.0" rx="2.5" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.1"/>
+  <text x="484.0" y="330.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#164e52">G</text>
+  <rect x="240.0" y="356.0" width="76.0" height="24.0" rx="3.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="278.0" y="371.4" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="bold" fill="#92400e">G&gt;A (0.40)</text>
+  <line x1="276.0" y1="356.0" x2="276.0" y2="343.2" stroke="#d97706" stroke-width="1.2"/>
+  <polygon points="276.0,339.0 278.4,344.5 273.6,344.5" fill="#d97706"/>
+  <rect x="400.0" y="356.0" width="76.0" height="24.0" rx="3.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="438.0" y="371.4" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="bold" fill="#14532d">C&gt;T (0.80)</text>
+  <line x1="436.0" y1="356.0" x2="436.0" y2="343.2" stroke="#1e8449" stroke-width="1.2"/>
+  <polygon points="436.0,339.0 438.4,344.5 433.6,344.5" fill="#1e8449"/>
+  <rect x="526.0" y="266.0" width="562.0" height="122.0" rx="5.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="537.0" y="285.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" fill="#0f172a">Baseline Mismatches &amp; Partitioning</text>
+  <text x="537.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">1. Supplied vs. Internal baseline (AF = 1.00 before VCF overlay):</text>
+  <text x="537.0" y="318.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">   • pos 3: A → G (ref_derived, 1.00)  |  pos 4: A → C (ref_derived, 1.00)</text>
+  <text x="537.0" y="335.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">2. Partition VCF calls once:</text>
+  <text x="537.0" y="351.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">   • Overlapping call (pos 3, G&gt;A @ 0.40): reverts 0.40 of pos 3 to internal A.</text>
+  <text x="537.0" y="368.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">   • Direct call (pos 9, C&gt;T @ 0.80): identical stretch → direct remap.</text>
+  <line x1="32.0" y1="410.0" x2="1088.0" y2="410.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="32.0" y="434.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">B</text>
+  <text x="52.0" y="434.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Emitted Internal-Coordinate Variants (Unified Output After Merging &amp; Haplotype Propagation)</text>
+  <rect x="32.0" y="452.0" width="326.0" height="114.0" rx="5.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="32.0" y="452.0" width="326.0" height="24.0" rx="5.0" fill="#fdeac6" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="32.6" y="470.0" width="324.8" height="6.0" rx="0.0" fill="#fdeac6" stroke="none"/>
+  <line x1="32.0" y1="476.0" x2="358.0" y2="476.0" stroke="#d97706" stroke-width="1.0"/>
+  <text x="42.0" y="468.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#92400e">pos 3: A → G  (residual AF = 0.60)</text>
+  <text x="43.0" y="492.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Origin: reference_derived (surviving)</text>
+  <text x="43.0" y="506.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Calculation: 1.00 baseline − 0.40 reverted</text>
+  <text x="43.0" y="521.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Note: 40% carrying G&gt;A now match internal</text>
+  <text x="43.0" y="535.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">base A, so no G&gt;A variant is emitted.</text>
+  <rect x="396.0" y="452.0" width="326.0" height="114.0" rx="5.0" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.2"/>
+  <rect x="396.0" y="452.0" width="326.0" height="24.0" rx="5.0" fill="#f9dada" stroke="#c0392b" stroke-width="1.2"/>
+  <rect x="396.6" y="470.0" width="324.8" height="6.0" rx="0.0" fill="#f9dada" stroke="none"/>
+  <line x1="396.0" y1="476.0" x2="722.0" y2="476.0" stroke="#c0392b" stroke-width="1.0"/>
+  <text x="406.0" y="468.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#991b1b">pos 4: A → C  (untouched AF = 1.00)</text>
+  <text x="407.0" y="492.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Origin: reference_derived</text>
+  <text x="407.0" y="506.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Calculation: untouched by VCF calls</text>
+  <text x="407.0" y="521.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Note: emitted even on contigs with zero</text>
+  <text x="407.0" y="535.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">VCF records so ref divergence is never lost.</text>
+  <rect x="760.0" y="452.0" width="328.0" height="114.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="760.0" y="452.0" width="328.0" height="24.0" rx="5.0" fill="#d6efe0" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="760.6" y="470.0" width="326.8" height="6.0" rx="0.0" fill="#d6efe0" stroke="none"/>
+  <line x1="760.0" y1="476.0" x2="1088.0" y2="476.0" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="770.0" y="468.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#14532d">pos 9: C → T  (direct AF = 0.80)</text>
+  <text x="771.0" y="492.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Origin: vcf_derived</text>
+  <text x="771.0" y="506.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Calculation: direct query → CDS → genomic</text>
+  <text x="771.0" y="521.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Note: multi-base MNVs / block calls retain</text>
+  <text x="771.0" y="535.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">haplotype_links = ((rec_id, alt_id, af),).</text>
+  <rect x="32.0" y="586.0" width="1056.0" height="44.0" rx="4.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <text x="560.0" y="605.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#0f172a">Post-processing:  merge_identical_variants (sum AF &amp; merge haplotype_links)  →  dedupe_across_features  →  Codon Annotation</text>
+  <text x="560.0" y="622.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#475569">Block substitutions (alt_len == ref_len) never pre-claim unchanged baseline columns; residual mass stays linked to its covering VCF record.</text>
+</svg>
