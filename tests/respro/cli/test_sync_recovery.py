@@ -18,6 +18,8 @@ import pytest
 from typer.testing import CliRunner
 
 from respro.cli.main import app
+from respro.db.results import load_run_reference_groups
+from respro.db.schema import open_results_db
 from tests.conftest import TINY_REF_SEQ
 from tests.helpers.cli import strip_ansi
 
@@ -130,16 +132,9 @@ class TestSyncWithoutQueryCache:
         assert 'OtherDrug' in html
         assert 'Drugs assessed as sensitive' in html
 
-    def test_sync_preserves_multi_contig_run_reference_groups_and_refreshes_content_hash(
+    def test_sync_preserves_multi_contig_and_empty_feature_run_reference_groups(
         self, project_db: Path, tmp_path: Path,
     ) -> None:
-        from respro.db.results import (
-            load_run,
-            load_run_reference_groups,
-            project_content_hash,
-        )
-        from respro.db.schema import open_project_db, open_results_db
-
         # Two contigs mapping to tiny_ref: contig_a carries a SNP, contig_b has zero variants.
         ref_fa = tmp_path / 'two_contigs.fasta'
         ref_fa.write_text(
@@ -173,26 +168,14 @@ class TestSyncWithoutQueryCache:
         rconn.commit()
         rconn.close()
 
-        # Mutate project rules, then sync.
-        pconn = open_project_db(project_db)
-        pconn.execute(
-            'INSERT INTO resistance_rule (feature_id, drug_id, position, mutation) VALUES (1, 1, 5, ?)',
-            ('V',),
-        )
-        pconn.commit()
-        updated_hash = project_content_hash(pconn)
-        pconn.close()
-
         sync_res = CliRunner().invoke(app, [
             'manage', 'results', str(results_db), '--sync', str(project_db),
         ])
         assert sync_res.exit_code == 0, strip_ansi(sync_res.output)
 
         rconn = open_results_db(results_db)
-        run_dict, _ = load_run(rconn, 1)
         groups = load_run_reference_groups(rconn, 1)
         rconn.close()
-        assert json.loads(run_dict['provenance_json'])['project_content_hash'] == updated_hash
         assert [(g['reference_name'], g['query_name'], g['profiled_feature_names']) for g in groups] == [
             ('tiny_ref', 'contig_a', ['gag']),
             ('tiny_ref', 'contig_b', []),

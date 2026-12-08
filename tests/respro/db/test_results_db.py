@@ -22,8 +22,6 @@ from respro.db.models import (
     AnnotatedVariant,
     CodonState,
     CoverageGap,
-    FeatureMatch,
-    FeatureRecord,
     FormulaRuleHit,
     ProfilingResult,
     ReferenceGroup,
@@ -62,6 +60,13 @@ from respro.db.schema import (
 from respro.report.non_html_exports import export_results, write_json
 from respro.report.row_helpers import nt_change_user
 from tests.conftest import make_profiling_result
+from tests.helpers.models import (
+    make_annotation,
+    make_feature,
+    make_match,
+    make_rule,
+    make_variant,
+)
 
 # ── Shared fixtures & builders ────────────────────────────────────────────────
 
@@ -521,30 +526,34 @@ class TestResultsJsonValidation:
         assert anns[0].rule_matches[0].source == 'CuratedDB'
         assert anns[1].single_exchange_aa_freq == 0.0
 
+    def test_load_run_from_json_rejects_omitted_format_version(self, tmp_path: Path) -> None:
+        payload = _results_json_payload()
+        payload.pop('format_version', None)
+        path = tmp_path / 'omitted.results.json'
+        path.write_text(json.dumps(payload), encoding='utf-8')
+        with pytest.raises(ValueError, match="missing 'format_version'"):
+            load_run_from_json(path)
+
     @pytest.mark.parametrize(
-        ('version_override', 'drop_key', 'expected_match'),
+        ('version_override', 'expected_match'),
         [
-            (None, True, "missing 'format_version'"),
-            (None, False, "missing 'format_version'"),
-            (True, False, "malformed 'format_version'"),
-            (False, False, "malformed 'format_version'"),
-            ('2', False, "malformed 'format_version'"),
-            (2.0, False, "malformed 'format_version'"),
-            (1, False, 'older than supported version 2'),
-            (0, False, 'older than supported version 2'),
-            (3, False, 'newer than supported version 2'),
-            (99, False, 'newer than supported version 2'),
+            (None, "missing 'format_version'"),
+            (True, "malformed 'format_version'"),
+            (False, "malformed 'format_version'"),
+            ('2', "malformed 'format_version'"),
+            (2.0, "malformed 'format_version'"),
+            (1, 'older than supported version 2'),
+            (0, 'older than supported version 2'),
+            (3, 'newer than supported version 2'),
+            (99, 'newer than supported version 2'),
         ],
-        ids=['omitted', 'null', 'bool_true', 'bool_false', 'str_2', 'float_2', 'v1_older', 'v0_older', 'v3_newer', 'v99_newer'],
+        ids=['null', 'bool_true', 'bool_false', 'str_2', 'float_2', 'v1_older', 'v0_older', 'v3_newer', 'v99_newer'],
     )
     def test_load_run_from_json_enforces_strict_format_version(
-        self, tmp_path: Path, version_override: object, drop_key: bool, expected_match: str,
+        self, tmp_path: Path, version_override: object, expected_match: str,
     ) -> None:
         payload = _results_json_payload()
-        if drop_key:
-            payload.pop('format_version', None)
-        else:
-            payload['format_version'] = version_override
+        payload['format_version'] = version_override
         path = tmp_path / 'ver.results.json'
         path.write_text(json.dumps(payload), encoding='utf-8')
 
@@ -560,32 +569,22 @@ class TestLosslessAnnotationAndRuleRoundTrip:
     ) -> None:
         # Two contigs share identical feature, codon_pos, ref_aa, alt_aa, and allele_freq
         # so formula matched_variants must disambiguate by chrom.
-        v_a = VariantCall(
-            chrom='contig_a', pos=3, ref='A', alt='G', allele_freq=0.85, depth=120,
+        v_a = make_variant(
+            chrom='contig_a', allele_freq=0.85, depth=120,
             user_chrom='user_chrA', user_pos=103, user_ref='A', user_alt='G',
             source='vcf_derived', haplotype_links=((1, 0, 0.85),),
         )
-        v_b = VariantCall(
-            chrom='contig_b', pos=3, ref='A', alt='G', allele_freq=0.85, depth=95,
+        v_b = make_variant(
+            chrom='contig_b', allele_freq=0.85, depth=95,
             user_chrom='user_chrB', user_pos=203, user_ref='T', user_alt='C',
             source='reference_derived', haplotype_links=((2, 1, 0.85),),
         )
-        rule = ResistanceRule(
-            id=42, feature_name='gag', feature_id=1, drug_name='drugx', drug_id=1,
-            external_id='EXT-42', reference_identifier='REF_ID_1', position=17,
-            reference='K', mutation='E', phenotype='resistant', source='CuratedSource',
-            comment='Single rule clinical note',
+        rule = make_rule(
+            id=42, drug_name='drugx', external_id='EXT-42', reference_identifier='REF_ID_1',
+            position=17, source='CuratedSource', comment='Single rule clinical note',
         )
-        ann_a = AnnotatedVariant(
-            variant=v_a, feature_name='gag', codon_pos=17, ref_codon='AAA', alt_codon='GAA',
-            ref_aa='K', alt_aa='E', consequence='missense', af_bin='high',
-            rule_matches=[rule],
-        )
-        ann_b = AnnotatedVariant(
-            variant=v_b, feature_name='gag', codon_pos=17, ref_codon='AAA', alt_codon='GAA',
-            ref_aa='K', alt_aa='E', consequence='missense', af_bin='high',
-            rule_matches=[],
-        )
+        ann_a = make_annotation(v_a, codon_pos=17, af_bin='high', rule_matches=[rule])
+        ann_b = make_annotation(v_b, codon_pos=17, af_bin='high')
         rs = ResistanceRuleSet(
             id=7, drug_name='drugx', drug_id=1, phenotype='resistant',
             group_name='combo_b', logic_expression='M1', source='FormulaSource',
@@ -656,11 +655,8 @@ class TestUnifiedReferenceGroupRoundTrip:
         self, results_conn: sqlite3.Connection, project_conn: sqlite3.Connection,
         tmp_path: Path, is_fasta_mode: bool,
     ) -> None:
-        feat_gag = FeatureRecord(id=1, reference_id=1, name='gag', protein='Gag', start=0, end=90, strand='+')
-        match_gag = FeatureMatch(
-            feature=feat_gag, identity=1.0, cds_coverage=1.0, query_coverage=1.0,
-            query_start=0, query_end=90, strand='+', cigar='90M',
-        )
+        feat_gag = make_feature(end=90, nt_sequence='')
+        match_gag = make_match(feat_gag, query_end=90, cigar='90M')
         rg_1 = ReferenceGroup(
             reference_name='ref1', reference_id=1, organism='', reference_length_nt=100,
             query_name='contig_1', query_sequence='', feature_matches=[match_gag],
@@ -670,11 +666,7 @@ class TestUnifiedReferenceGroupRoundTrip:
             reference_name='ref1', reference_id=1, organism='', reference_length_nt=100,
             query_name='contig_2', query_sequence='', feature_matches=[],
         )
-        ann = AnnotatedVariant(
-            variant=VariantCall(chrom='contig_1', pos=3, ref='A', alt='G', allele_freq=0.9, depth=50),
-            feature_name='gag', codon_pos=1, ref_codon='AAA', alt_codon='GAA',
-            ref_aa='K', alt_aa='E', consequence='missense', af_bin='high',
-        )
+        ann = make_annotation(make_variant(chrom='contig_1', allele_freq=0.9, depth=50), af_bin='high')
         result = ProfilingResult(
             project_name='Test Project', sample_name='s1', vcf_name='s1.vcf',
             total_variants=1, variants_in_cds=1, resistance_hits=0,
@@ -738,7 +730,15 @@ class TestRunProvenanceAndPathFreeJson:
             ('V',),
         )
         project_conn.commit()
-        assert project_content_hash(project_conn) != h0
+        h_after_rule = project_content_hash(project_conn)
+        assert h_after_rule != h0
+
+        # Adding a spliced-CDS feature_segment row MUST also change project_content_hash.
+        project_conn.execute(
+            'INSERT INTO feature_segment (feature_id, segment_index, start, end) VALUES (1, 0, 0, 45)',
+        )
+        project_conn.commit()
+        assert project_content_hash(project_conn) != h_after_rule
 
     def test_same_name_inputs_with_different_contents_produce_distinct_hashes_and_basenames_only(
         self, project_conn: sqlite3.Connection, tmp_path: Path,

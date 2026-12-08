@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from pathlib import Path
@@ -154,3 +155,44 @@ def build_project_db(
     finally:
         conn.close()
     return path
+
+
+def make_report_db_conn(
+    *configs: dict,
+    drug_rows: list[tuple[str, str]] | None = None,
+    include_project: bool = False,
+    extra_sql: list[tuple[str, tuple]] | None = None,
+) -> sqlite3.Connection:
+    """Create a lightweight in-memory project DB connection for report/export tests."""
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        'CREATE TABLE interpretation_algorithm '
+        '(id INTEGER PRIMARY KEY AUTOINCREMENT, algorithm_name TEXT, config_json TEXT)'
+    )
+    for cfg in configs:
+        conn.execute(
+            'INSERT INTO interpretation_algorithm (algorithm_name, config_json) VALUES (?, ?)',
+            (cfg.get('name', 'drug_interpretation'), json.dumps(cfg)),
+        )
+    if include_project:
+        conn.execute(
+            'CREATE TABLE project (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, uuid TEXT, updated_at TEXT)'
+        )
+        conn.execute(
+            "INSERT INTO project (name, uuid, updated_at) VALUES ('Test', 'fixed-uuid', '2026-01-01 00:00:00')"
+        )
+    if drug_rows is not None:
+        conn.execute(
+            'CREATE TABLE drug (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, alias TEXT, '
+            'kind TEXT, pubchem_url TEXT, description TEXT, structure_url TEXT)'
+        )
+        conn.executemany(
+            "INSERT INTO drug (name, alias, kind, pubchem_url, description, structure_url) "
+            "VALUES (?, '', ?, '', '', '')",
+            drug_rows,
+        )
+    for stmt, params in extra_sql or []:
+        conn.execute(stmt, params)
+    conn.commit()
+    return conn

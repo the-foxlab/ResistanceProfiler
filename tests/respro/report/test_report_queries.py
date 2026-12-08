@@ -18,6 +18,7 @@ import pytest
 from respro.db.report_queries import (
     load_drug_alias_map,
     load_drug_class_map,
+    load_drug_kind_labels,
     load_numeric_metric_thresholds,
 )
 
@@ -203,8 +204,6 @@ class TestLoadDrugKindLabels:
     """Tests for load_drug_kind_labels()."""
 
     def test_returns_default_for_none_or_missing_table(self, memory_db: sqlite3.Connection) -> None:
-        from respro.db.report_queries import load_drug_kind_labels
-
         assert load_drug_kind_labels(None) == ('Drug', 'Drugs')
         assert load_drug_kind_labels(memory_db) == ('Drug', 'Drugs')
 
@@ -229,8 +228,6 @@ class TestLoadDrugKindLabels:
     def test_resolves_display_labels_from_non_sentinel_kinds(
         self, memory_db: sqlite3.Connection, rows: list[tuple[str, str]], expected: tuple[str, str],
     ) -> None:
-        from respro.db.report_queries import load_drug_kind_labels
-
         memory_db.execute('CREATE TABLE drug (id INTEGER PRIMARY KEY, name TEXT, kind TEXT)')
         memory_db.executemany('INSERT INTO drug (name, kind) VALUES (?, ?)', rows)
         memory_db.commit()

@@ -63,6 +63,26 @@ def _run_profile(
     return out_dir
 
 
+def _regenerate_both(
+    results_db: Path,
+    json_path: Path,
+    project_db: Path,
+    tmp_path: Path,
+    *extra: str,
+    prefix: str = 'regen',
+) -> tuple[Path, Path]:
+    out_db, out_json = tmp_path / f'{prefix}_db', tmp_path / f'{prefix}_json'
+    for source_args, out_dir in (
+        (['--results-db', str(results_db), '--run-id', '1'], out_db),
+        (['--json', str(json_path)], out_json),
+    ):
+        res = runner.invoke(app, [
+            'regenerate', *source_args, '--project', str(project_db), '--output', str(out_dir), *extra,
+        ])
+        assert res.exit_code == 0, res.output
+    return out_db, out_json
+
+
 def _run_fasta_then_regenerate(
     project_db: Path, tmp_path: Path, override: Path | None = None,
 ) -> tuple[int, str]:
@@ -315,26 +335,19 @@ class TestRegenerate:
     def test_regenerate_uses_resolved_drug_kind_labels(
         self, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
     ) -> None:
-        gb = write_genbank(tmp_path / 'ab.gb', [{
-            'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ,
-            'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
-        }])
-        rt = tmp_path / 'ab_rules.tsv'
-        rt.write_text(
-            'feature\treference_identifier\tposition\treference\tmutation\tantibody\tphenotype\n'
-            'gag\ttiny_ref\t2\tK\tE\tNirsevimab\tresistant\n',
-            encoding='utf-8',
+        pdb = build_project_db(
+            tmp_path / 'ab.db',
+            name='ab-proj',
+            references=[{
+                'name': 'tiny_ref', 'accession': 'tiny_ref', 'length': len(TINY_REF_SEQ),
+                'features': [{'name': 'gag', 'protein': 'Gag', 'start': 0, 'end': 87, 'strand': '+', 'nt_sequence': TINY_REF_SEQ[:87]}],
+            }],
+            rules=[{'drug': 'nirsevimab', 'drug_kind': 'antibody', 'position': 1, 'reference': 'K', 'mutation': 'E', 'phenotype': 'resistant'}],
+            mark_has_rules=True,
         )
-        pdb = tmp_path / 'ab.db'
-        init_project(db_path=pdb, name='ab-proj', genbank_paths=[gb], rules_tsv=rt, additional_info=False)
-
         rdb = tmp_path / 'results.db'
         pout = _run_profile(pdb, sample_vcf, sample_ref_fasta, rdb, tmp_path, '--export', 'json')
-        json_path = list(pout.glob('*.results.json'))[0]
-
-        out_db, out_json = tmp_path / 'regen_ab_db', tmp_path / 'regen_ab_json'
-        assert runner.invoke(app, ['regenerate', '--results-db', str(rdb), '--run-id', '1', '--project', str(pdb), '--output', str(out_db)]).exit_code == 0
-        assert runner.invoke(app, ['regenerate', '--json', str(json_path), '--project', str(pdb), '--output', str(out_json)]).exit_code == 0
+        out_db, out_json = _regenerate_both(rdb, list(pout.glob('*.results.json'))[0], pdb, tmp_path, prefix='regen_ab')
 
         for html in (list(out_db.glob('*.html'))[0].read_text(), list(out_json.glob('*.html'))[0].read_text()):
             assert 'data-tab="drug-information"' in html
@@ -372,9 +385,7 @@ class TestRegenerate:
         live_row = _combo_row(list(pout.glob('*.html'))[0].read_text())
         assert re.search(r'db-hit-af--(\w+)', live_row).group(1) == 'intermediate'
 
-        out_db, out_json = tmp_path / 'regen_db', tmp_path / 'regen_json'
-        assert runner.invoke(app, ['regenerate', '--results-db', str(rdb), '--run-id', '1', '--project', str(pdb), '--output', str(out_db)]).exit_code == 0
-        assert runner.invoke(app, ['regenerate', '--json', str(list(pout.glob('*.results.json'))[0]), '--project', str(pdb), '--output', str(out_json)]).exit_code == 0
+        out_db, out_json = _regenerate_both(rdb, list(pout.glob('*.results.json'))[0], pdb, tmp_path)
         assert _combo_row(list(out_db.glob('*.html'))[0].read_text()) == live_row
         assert _combo_row(list(out_json.glob('*.html'))[0].read_text()) == live_row
 
@@ -473,15 +484,7 @@ class TestRegenerate:
         def _db_hit_rows(html: str) -> list[str]:
             return re.findall(r'<tr[^>]*db-hit-row.*?</tr>', html, re.DOTALL)
 
-        for args, out_name in (
-            (['--results-db', str(rdb), '--run-id', '1'], 'regen_db'),
-            (['--json', str(live_json)], 'regen_json'),
-        ):
-            out_dir = tmp_path / out_name
-            res = runner.invoke(app, [
-                'regenerate', *args, '--project', str(pdb), '--output', str(out_dir), '--export', 'tsv',
-            ])
-            assert res.exit_code == 0, res.output
+        for out_dir in _regenerate_both(rdb, live_json, pdb, tmp_path, '--export', 'tsv'):
             regen_tsv = list(out_dir.glob('*.results.tsv'))[0].read_text(encoding='utf-8')
             regen_html = list(out_dir.glob('*.report.html'))[0].read_text(encoding='utf-8')
             assert regen_tsv == live_tsv

@@ -101,23 +101,37 @@ describe('DatabaseMetaPanel tags', () => {
     expect(nameRow.querySelectorAll('.database-meta-tag')).toHaveLength(2);
   });
 
-  it('renders no tag chip markup when tags are empty or omitted', () => {
-    for (const metadata of [{ tags: [] }, {}]) {
-      cleanup();
-      const { container } = render(
-        <DatabaseMetaPanel
-          selectedDatabase={{
-            id: 'db1',
-            display_name: 'Test DB',
-            schema_version: '5',
-            metadata,
-          }}
-        />,
-      );
+  it.each([
+    ['empty array', { tags: [] }],
+    ['omitted', {}],
+  ])('renders no tag chip markup when tags are %s', (_label, metadata) => {
+    const { container } = render(
+      <DatabaseMetaPanel
+        selectedDatabase={{
+          id: 'db1',
+          display_name: 'Test DB',
+          schema_version: '5',
+          metadata,
+        }}
+      />,
+    );
 
-      const nameRow = container.querySelector('.database-meta-name-row');
-      expect(Array.from(nameRow.querySelectorAll('.database-meta-chip'), (el) => el.textContent)).toEqual(['v5']);
-      expect(nameRow.querySelector('.database-meta-tag')).toBeNull();
-    }
+    const nameRow = container.querySelector('.database-meta-name-row');
+    expect(Array.from(nameRow.querySelectorAll('.database-meta-chip'), (el) => el.textContent)).toEqual(['v5']);
+    expect(nameRow.querySelector('.database-meta-tag')).toBeNull();
+  });
+
+  it('renders tag chips even when display_name, schema_version, and description are absent', () => {
+    const { container } = render(
+      <DatabaseMetaPanel
+        selectedDatabase={{
+          id: 'db1',
+          metadata: { tags: ['HIV'] },
+        }}
+      />,
+    );
+
+    const tags = container.querySelectorAll('.database-meta-tag');
+    expect(Array.from(tags, (el) => el.textContent)).toEqual(['HIV']);
   });
 });

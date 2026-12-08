@@ -23,7 +23,7 @@ from respro.cli.main import app
 from respro.core.coordinates import exon_junction_cds_offsets
 from respro.db.algorithms import load_interpretation_algorithms
 from respro.db.cache import load_cached_mappings, sequence_checksum
-from respro.db.drugs import consolidate_drug_names_to_lowercase
+from respro.db.drugs import consolidate_drug_names_to_lowercase, get_or_create_drug_id
 from respro.db.features import (
     _is_ncbi_protein_accession,
     load_features,
@@ -34,11 +34,13 @@ from respro.db.models import (
     FeatureSegment,
     is_internal_formula_component_drug_name,
 )
+from respro.db.project_metadata import load_metadata_json
 from respro.db.rules.alleles import resolve_anchorless_deletion as _resolve_anchorless_deletion
 from respro.db.rules.features import detect_coordinate_base as _detect_coordinate_base
 from respro.db.rules.features import (
     validate_reference_amino_acids as _validate_reference_amino_acids,
 )
+from respro.db.rules.importer import _resolve_drug_header
 from respro.db.rules_queries import (
     list_plot_metadata_for_display,
     list_rules_for_display,
@@ -47,6 +49,7 @@ from respro.db.rules_queries import (
 from respro.db.schema import create_schema, open_project_db
 from respro.io.genbank import parse_genbank_records
 from tests.conftest import TINY_REF_SEQ, write_genbank
+from tests.helpers.db_factory import build_project_db
 
 # ── Shared constants, fixtures & helpers ──────────────────────────────────────
 
@@ -729,12 +732,35 @@ class TestGenbankMetadataAndAtomicInit:
             'capitalized-key', 'empty-str', 'empty-list', 'whitespace-list', 'null',
         ],
     )
-    def test_metadata_tags_normalization_and_add_immutability(
-        self, tmp_path: Path, tiny_genbank: Path, meta_obj: dict, expected: str,
+    def test_load_metadata_json_normalizes_tags(
+        self, tmp_path: Path, meta_obj: dict, expected: str,
+    ) -> None:
+        meta_path = tmp_path / 'meta.json'
+        meta_path.write_text(json.dumps(meta_obj), encoding='utf-8')
+        cols, _ = load_metadata_json(meta_path)
+        assert cols.get('metadata_tags', '') == expected
+
+    @pytest.mark.parametrize(
+        'bad_value',
+        [['HIV; clinical'], 123, {'a': 'b'}, ['HIV', 42], True],
+        ids=['semicolon-in-list-item', 'int', 'dict', 'non-string-item', 'bool'],
+    )
+    def test_load_metadata_json_rejects_semicolon_items_and_invalid_tag_types(
+        self, tmp_path: Path, bad_value: object,
+    ) -> None:
+        meta_path = tmp_path / 'meta.json'
+        meta_path.write_text(json.dumps({'tags': bad_value}), encoding='utf-8')
+        with pytest.raises(ValueError, match='tags'):
+            load_metadata_json(meta_path)
+
+    def test_init_persists_metadata_tags_and_add_preserves_them(
+        self, tmp_path: Path, tiny_genbank: Path,
     ) -> None:
         rules_text = 'feature\treference_identifier\tposition\treference\tmutation\tantiviral\ngag\ttiny_ref\t2\tK\tE\tDrugA\n'
-        db = _init_from_tsv(tmp_path, tiny_genbank, rules_text, metadata_text=json.dumps(meta_obj))
-        assert _query(db, 'SELECT metadata_tags FROM project LIMIT 1')[0][0] == expected
+        db = _init_from_tsv(
+            tmp_path, tiny_genbank, rules_text, metadata_text=json.dumps({'tags': ['HIV', 'clinical']}),
+        )
+        assert _query(db, 'SELECT metadata_tags FROM project LIMIT 1')[0][0] == 'HIV; clinical'
 
         extra_rules = tmp_path / 'add_rules.tsv'
         extra_rules.write_text(
@@ -742,32 +768,11 @@ class TestGenbankMetadataAndAtomicInit:
             encoding='utf-8',
         )
         add_to_project(db_path=db, rules_tsv=extra_rules, additional_info=False)
-        assert _query(db, 'SELECT metadata_tags FROM project LIMIT 1')[0][0] == expected
+        assert _query(db, 'SELECT metadata_tags FROM project LIMIT 1')[0][0] == 'HIV; clinical'
 
-    @pytest.mark.parametrize(
-        'bad_value',
-        [['HIV; clinical'], 123, {'a': 'b'}, ['HIV', 42], True],
-        ids=['semicolon-in-list-item', 'int', 'dict', 'non-string-item', 'bool'],
-    )
-    def test_metadata_tags_rejects_semicolon_items_and_invalid_types(
-        self, tmp_path: Path, tiny_genbank: Path, bad_value: object,
-    ) -> None:
-        rules_text = 'feature\treference_identifier\tposition\treference\tmutation\tantiviral\ngag\ttiny_ref\t2\tK\tE\tDrugA\n'
-        with pytest.raises(ValueError, match='tags'):
-            _init_from_tsv(tmp_path, tiny_genbank, rules_text, metadata_text=json.dumps({'tags': bad_value}))
-
-    def test_manage_database_info_displays_tags_only_when_present(
-        self, tmp_path: Path, tiny_genbank: Path,
-    ) -> None:
-        rules_text = 'feature\treference_identifier\tposition\treference\tmutation\tantiviral\ngag\ttiny_ref\t2\tK\tE\tDrugA\n'
-        tagged_dir = tmp_path / 'tagged'
-        tagged_dir.mkdir()
-        tagged_db = _init_from_tsv(
-            tagged_dir, tiny_genbank, rules_text, metadata_text=json.dumps({'tags': ['HIV', 'clinical']}),
-        )
-        untagged_dir = tmp_path / 'untagged'
-        untagged_dir.mkdir()
-        untagged_db = _init_from_tsv(untagged_dir, tiny_genbank, rules_text)
+    def test_manage_database_info_displays_tags_only_when_present(self, tmp_path: Path) -> None:
+        tagged_db = build_project_db(tmp_path / 'tagged.db', metadata_tags='HIV; clinical')
+        untagged_db = build_project_db(tmp_path / 'untagged.db')
 
         runner = CliRunner()
         res_tagged = runner.invoke(app, ['manage', 'database', str(tagged_db), '--info'])
@@ -917,18 +922,25 @@ class TestDrugKindHeaderProvenance:
         assert kinds['__formula_component__'] == 'drug'
 
     @pytest.mark.parametrize(
-        ('bad_header', 'expected_match'),
+        ('fieldnames', 'expected_match'),
         [
-            ('feature\treference_identifier\tposition\treference\tmutation\tphenotype', 'missing required drug column'),
-            ('feature\treference_identifier\tposition\treference\tmutation\tAntiviral\tphenotype', 'missing required drug column'),
-            ('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tdrug\tphenotype', 'only one drug column is allowed'),
-            ('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tantibody\tphenotype', 'only one drug column is allowed'),
-            ('feature\treference_identifier\tposition\treference\tmutation\tdrug\tdrug\tphenotype', 'only one drug column is allowed'),
+            (['feature', 'phenotype'], 'missing required drug column'),
+            (['feature', 'Antiviral', 'phenotype'], 'missing required drug column'),
+            (['feature', 'antiviral', 'drug', 'phenotype'], 'only one drug column is allowed'),
+            (['feature', 'antiviral', 'antibody', 'phenotype'], 'only one drug column is allowed'),
+            (['feature', 'drug', 'drug', 'phenotype'], 'only one drug column is allowed'),
+            (None, 'missing required drug column'),
         ],
-        ids=['missing', 'wrong-case', 'antiviral-and-drug', 'antiviral-and-antibody', 'duplicate-drug'],
+        ids=['missing', 'wrong-case', 'antiviral-and-drug', 'antiviral-and-antibody', 'duplicate-drug', 'none'],
     )
+    def test_resolve_drug_header_rejects_missing_or_ambiguous_columns(
+        self, fieldnames: list[str] | None, expected_match: str,
+    ) -> None:
+        with pytest.raises(ValueError, match=expected_match):
+            _resolve_drug_header(fieldnames)
+
     def test_invalid_atomic_drug_header_fails_before_db_writes(
-        self, tmp_path: Path, tiny_genbank: Path, bad_header: str, expected_match: str,
+        self, tmp_path: Path, tiny_genbank: Path,
     ) -> None:
         base_db = _init_from_tsv(
             tmp_path, tiny_genbank,
@@ -936,25 +948,18 @@ class TestDrugKindHeaderProvenance:
             'gag\ttiny_ref\t2\tK\tE\tDrugA\tresistant\n',
         )
         bad_tsv = tmp_path / 'bad_rules.tsv'
-        extra_col = '\tExtra' if bad_header.count('\t') == 7 else ''
-        bad_tsv.write_text(f'{bad_header}\ngag\ttiny_ref\t6\tP\tV\tDrugB{extra_col}\tresistant\n', encoding='utf-8')
-
-        with pytest.raises(ValueError, match=expected_match):
+        bad_tsv.write_text(
+            'feature\treference_identifier\tposition\treference\tmutation\tantiviral\tantibody\tphenotype\n'
+            'gag\ttiny_ref\t6\tP\tV\tDrugB\tExtra\tresistant\n',
+            encoding='utf-8',
+        )
+        with pytest.raises(ValueError, match='only one drug column is allowed'):
             add_to_project(db_path=base_db, rules_tsv=bad_tsv, additional_info=False)
         assert _query(base_db, 'SELECT COUNT(*) FROM drug')[0][0] == 1
         assert _query(base_db, 'SELECT COUNT(*) FROM resistance_rule')[0][0] == 1
 
-    @pytest.mark.parametrize(
-        ('bad_formula_header', 'expected_match'),
-        [
-            ('group_id\texpression\tphenotype', 'missing required drug column'),
-            ('group_id\tAntiviral\texpression\tphenotype', 'missing required drug column'),
-            ('group_id\tantiviral\tantibody\texpression\tphenotype', 'only one drug column is allowed'),
-        ],
-        ids=['missing', 'wrong-case', 'duplicate'],
-    )
     def test_invalid_formula_drug_header_fails_before_db_writes(
-        self, tmp_path: Path, tiny_genbank: Path, bad_formula_header: str, expected_match: str,
+        self, tmp_path: Path, tiny_genbank: Path,
     ) -> None:
         base_db = _init_from_tsv(
             tmp_path, tiny_genbank,
@@ -969,14 +974,43 @@ class TestDrugKindHeaderProvenance:
         )
         bad_formula = tmp_path / 'bad_formula.tsv'
         bad_formula.write_text(
-            f'{bad_formula_header}\ng1\tDrugB\tmut_a AND mut_b\tresistant\n',
+            'group_id\tantiviral\tantibody\texpression\tphenotype\n'
+            'g1\tDrugB\tDrugC\tmut_a AND mut_b\tresistant\n',
             encoding='utf-8',
         )
-
-        with pytest.raises(ValueError, match=expected_match):
+        with pytest.raises(ValueError, match='only one drug column is allowed'):
             add_to_project(db_path=base_db, rules_tsv=add_rules, formula_rules_tsv=bad_formula, additional_info=False)
         assert _query(base_db, 'SELECT COUNT(*) FROM resistance_rule')[0][0] == 1
         assert _query(base_db, 'SELECT COUNT(*) FROM resistance_formula_rule')[0][0] == 0
+
+    def test_get_or_create_drug_id_cache_hit_skips_sqlite_queries_until_kind_conflict(
+        self, tmp_path: Path, caplog,
+    ) -> None:
+        conn = create_schema(tmp_path / 'cache_hits.db')
+        try:
+            conn.execute("INSERT INTO project (name, schema_version, uuid) VALUES ('p', 5, 'u1')")
+            conn.commit()
+            drug_cache: dict[str, tuple[int, str]] = {}
+            first_id = get_or_create_drug_id(conn, 1, 'Nirsevimab', drug_cache, kind='antibody')
+            assert drug_cache == {'nirsevimab': (first_id, 'antibody')}
+
+            executed: list[str] = []
+            conn.set_trace_callback(executed.append)
+            same_id = get_or_create_drug_id(conn, 1, 'NIRSEVIMAB', drug_cache, kind='antibody')
+            assert same_id == first_id
+            assert executed == []
+
+            with caplog.at_level(logging.WARNING, logger='respro.db.drugs'):
+                conflict_id = get_or_create_drug_id(conn, 1, 'nirsevimab', drug_cache, kind='antiviral')
+                executed.clear()
+                post_fallback_id = get_or_create_drug_id(conn, 1, 'nirsevimab', drug_cache, kind='antibody')
+            assert conflict_id == first_id == post_fallback_id
+            assert drug_cache['nirsevimab'] == (first_id, 'drug')
+            assert executed == []
+            assert len(caplog.records) == 1
+        finally:
+            conn.set_trace_callback(None)
+            conn.close()
 
     def test_cross_header_reuse_falls_back_to_drug_with_single_warning(
         self, tmp_path: Path, tiny_genbank: Path, caplog,

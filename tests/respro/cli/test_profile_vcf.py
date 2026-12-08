@@ -4,16 +4,38 @@ Canonical VCF remap/annotation orientation tests (E1-E7).
 
 from __future__ import annotations
 
+import json
 import re
+import uuid
 from pathlib import Path
 
 import pytest
 from Bio import SeqIO
+from typer.testing import CliRunner
 
+from respro.cli.main import app
 from respro.core.annotation import annotate_variants, reverse_complement
+from respro.core.vcf_coverage import (
+    build_bam_cooccurrence_by_chrom as _build_bam_cooccurrence_by_chrom,
+)
+from respro.core.vcf_coverage import (
+    close_bam_cooccurrence_handles as _close_bam_cooccurrence_handles,
+)
 from respro.core.vcf_to_reference.main import map_vcf_to_matches as reconcile_variants_for_matches
 from respro.db.models import FeatureMatch, FeatureRecord, FeatureSegment, VariantCall
-from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ
+from respro.db.results import (
+    compute_file_sha256,
+    load_run,
+    load_run_from_json,
+    load_run_reference_groups,
+    reconstruct_annotations,
+    save_run,
+)
+from respro.db.schema import create_schema, init_results_db, open_results_db
+from respro.io.vcf import parse_vcf
+from respro.report.non_html_exports import write_json
+from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ, make_profiling_result
+from tests.helpers.bam import write_indexed_bam
 from tests.helpers.cli import strip_ansi
 from tests.helpers.sequence_oracle import (
     OracleHaplotype,
@@ -729,18 +751,6 @@ class TestVcfCliBamCooccurrenceOrientation:
     def test_build_bam_cooccurrence_populates_match_strand_and_annotates_rc_query(
         self, tmp_path: Path,
     ) -> None:
-        import pysam
-
-        from respro.core.vcf_coverage import (
-            build_bam_cooccurrence_by_chrom as _build_bam_cooccurrence_by_chrom,
-        )
-        from respro.core.vcf_coverage import (
-            close_bam_cooccurrence_handles as _close_bam_cooccurrence_handles,
-        )
-        from respro.core.vcf_to_reference.main import (
-            map_vcf_to_matches as reconcile_variants_for_matches,
-        )
-
         internal_coding = 'ATGAAATTTGGGCCC'
         query_seq = reverse_complement_dna(internal_coding)  # codon 1 (AAA) at forward 9..11 (TTT)
         feature = FeatureRecord(
@@ -759,23 +769,9 @@ class TestVcfCliBamCooccurrenceOrientation:
         # CDS pos 4 (codon 1 pos 1) = query pos 10 ('T') -> T>A
         # Spanning reads carry 'AA' at query pos 10..11 (i.e. 'TAA' at 9..11 -> coding 'TTA'/L).
         read_seq = query_seq[:9] + 'TAA' + query_seq[12:]
-        bam_path = tmp_path / 'rc_query.bam'
-        header = {'HD': {'VN': '1.0'}, 'SQ': [{'SN': 'q', 'LN': len(query_seq)}]}
-        with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
-            for i in range(10):
-                seg = pysam.AlignedSegment()
-                seg.query_name = f'r{i}'
-                seg.query_sequence = read_seq
-                seg.flag = 0
-                seg.reference_id = 0
-                seg.reference_start = 0
-                seg.mapping_quality = 60
-                seg.cigar = ((0, len(read_seq)),)
-                seg.query_qualities = pysam.qualitystring_to_array('I' * len(read_seq))
-                seg.next_reference_id = -1
-                seg.template_length = 0
-                bam.write(seg)
-        pysam.index(str(bam_path))
+        bam_path = write_indexed_bam(
+            tmp_path / 'rc_query.bam', [('q', len(query_seq), read_seq)], reads_per_contig=10,
+        )
 
         calls = [
             VariantCall(chrom='q', pos=11, ref='T', alt='A', allele_freq=1.0, depth=10),
@@ -815,19 +811,6 @@ class TestVcfBlockSubstitutionEndToEndV3:
     """V3/V6: parse_vcf -> reconcile_variants_for_matches -> annotate_variants -> JSON/DB round-trip."""
 
     def test_multiallelic_block_sub_vcf_pipeline_and_persistence(self, tmp_path: Path) -> None:
-        import uuid
-
-        from respro.db.results import (
-            load_run,
-            load_run_from_json,
-            reconstruct_annotations,
-            save_run,
-        )
-        from respro.db.schema import create_schema, init_results_db
-        from respro.io.vcf import parse_vcf
-        from respro.report.non_html_exports import write_json
-        from tests.conftest import make_profiling_result
-
         internal = 'ATGAAATTT'
         feature = FeatureRecord(
             id=1, reference_id=1, name='gag', protein='Gag',
@@ -902,20 +885,6 @@ class TestVcfCliProvenanceAndMultiContigPersistence:
     def test_vcf_cli_records_bam_provenance_and_preserves_two_contigs_for_one_reference(
         self, project_db: Path, tmp_path: Path,
     ) -> None:
-        import json
-
-        import pysam
-        from typer.testing import CliRunner
-
-        from respro.cli.main import app
-        from respro.db.results import (
-            compute_file_sha256,
-            load_run,
-            load_run_from_json,
-            load_run_reference_groups,
-        )
-        from respro.db.schema import open_results_db
-
         half = len(TINY_REF_SEQ) // 2
         seq_1, seq_2 = TINY_REF_SEQ[:half], TINY_REF_SEQ[half:]
         ref_fa = tmp_path / 'two_contigs.fasta'
@@ -931,28 +900,11 @@ class TestVcfCliProvenanceAndMultiContigPersistence:
             encoding='utf-8',
         )
 
-        # Build a minimal coordinate-sorted BAM covering both contigs.
-        bam_path = tmp_path / 'reads.bam'
-        header = {
-            'HD': {'VN': '1.0', 'SO': 'coordinate'},
-            'SQ': [{'SN': 'contig_1', 'LN': len(seq_1)}, {'SN': 'contig_2', 'LN': len(seq_2)}],
-        }
-        with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
-            for ref_idx, seq in enumerate((seq_1, seq_2)):
-                for i in range(15):
-                    seg = pysam.AlignedSegment()
-                    seg.query_name = f'r_{ref_idx}_{i}'
-                    seg.query_sequence = seq
-                    seg.flag = 0
-                    seg.reference_id = ref_idx
-                    seg.reference_start = 0
-                    seg.mapping_quality = 60
-                    seg.cigar = ((0, len(seq)),)
-                    seg.query_qualities = pysam.qualitystring_to_array('I' * len(seq))
-                    seg.next_reference_id = -1
-                    seg.template_length = 0
-                    bam.write(seg)
-        pysam.index(str(bam_path))
+        bam_path = write_indexed_bam(
+            tmp_path / 'reads.bam',
+            [('contig_1', len(seq_1), seq_1), ('contig_2', len(seq_2), seq_2)],
+            reads_per_contig=15,
+        )
 
         rdb = tmp_path / 'results.db'
         out_dir = tmp_path / 'vcf_bam_out'

@@ -7,7 +7,6 @@ import sqlite3
 from io import StringIO
 from pathlib import Path
 
-import pysam
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -23,6 +22,7 @@ from respro.db.models import (
 from respro.db.schema import create_schema, init_results_db
 from respro.report.html.main import build_report_context
 from tests.conftest import TINY_REF_SEQ, make_profiling_result, write_genbank
+from tests.helpers.bam import write_indexed_bam
 
 runner = CliRunner()
 _SHORT_SEQ = 'ATGAAAGCTTTTGGCCCCAAATTTGGGCCC'
@@ -40,25 +40,7 @@ def _invoke_vcf(
 
 def _write_partial_coverage_bam(bam_path: Path) -> None:
     """Write a BAM with high depth only over the first 30 nt of tiny_ref."""
-    header = {'HD': {'VN': '1.0'}, 'SQ': [{'SN': 'tiny_ref', 'LN': len(TINY_REF_SEQ)}]}
-    with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
-        read_seq = TINY_REF_SEQ[:30]
-        qualities = pysam.qualitystring_to_array('I' * len(read_seq))
-        for idx in range(20):
-            read = pysam.AlignedSegment()
-            read.query_name = f'read_{idx}'
-            read.query_sequence = read_seq
-            read.flag = 0
-            read.reference_id = 0
-            read.reference_start = 0
-            read.mapping_quality = 60
-            read.cigar = ((0, len(read_seq)),)
-            read.next_reference_id = -1
-            read.next_reference_start = -1
-            read.template_length = 0
-            read.query_qualities = qualities
-            bam.write(read)
-    pysam.index(str(bam_path))
+    write_indexed_bam(bam_path, [('tiny_ref', len(TINY_REF_SEQ), TINY_REF_SEQ[:30])], reads_per_contig=20)
 
 
 def _simple_gb(tmp_path: Path, name: str = 'ref.gb', *, rec_id: str = 'ref1', acc: str = 'REF1',

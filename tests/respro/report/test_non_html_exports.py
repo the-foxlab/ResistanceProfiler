@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
-import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from jinja2 import BaseLoader, Environment
 
-from respro.db.models import ProfilingResult, Publication
+from respro.config.cli_settings import CLI_CONFIG, CliAfBinsConfig
+from respro.db.models import ProfilingResult, Publication, ReferenceGroup
+from respro.db.results import load_run_reference_groups, save_run
+from respro.db.schema import init_results_db
 from respro.report.html.main import build_report_context
 from respro.report.non_html_exports import (
     _build_pdf_drug_rows,
@@ -16,25 +20,11 @@ from respro.report.non_html_exports import (
     _condense_pdf_narrative,
     _load_pdf_template_text,
     export_results,
+    write_json,
 )
 from tests.conftest import make_profiling_result
+from tests.helpers.db_factory import make_report_db_conn
 from tests.helpers.models import make_annotation, make_feature, make_match, make_rule, make_variant
-
-
-def _alg_conn(*configs: dict) -> sqlite3.Connection:
-    conn = sqlite3.connect(':memory:')
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        'CREATE TABLE interpretation_algorithm '
-        '(id INTEGER PRIMARY KEY AUTOINCREMENT, algorithm_name TEXT, config_json TEXT)'
-    )
-    for cfg in configs:
-        conn.execute(
-            'INSERT INTO interpretation_algorithm (algorithm_name, config_json) VALUES (?, ?)',
-            (cfg.get('name', 'drug_interpretation'), json.dumps(cfg)),
-        )
-    conn.commit()
-    return conn
 
 
 def _sample_result() -> ProfilingResult:
@@ -86,11 +76,10 @@ class TestPdfTemplateAndSummaryHelpers:
         assert pdf_ctx['summary']['has_narrative'] is False
 
     def test_pdf_template_renders_resolved_drug_kind_labels_and_empty_state(self) -> None:
-        conn = _alg_conn({'name': 'drug_interpretation', 'method': 'by_phenotype'})
-        conn.execute('CREATE TABLE drug (id INTEGER PRIMARY KEY, name TEXT, alias TEXT, kind TEXT, pubchem_url TEXT, description TEXT, structure_url TEXT)')
-        conn.execute("INSERT INTO drug (name, alias, kind, pubchem_url, description, structure_url) VALUES ('nirsevimab', '', 'antibody', '', '', '')")
-        conn.commit()
-        try:
+        with closing(make_report_db_conn(
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+            drug_rows=[('nirsevimab', 'antibody')],
+        )) as conn:
             env = Environment(loader=BaseLoader(), autoescape=True)
             pdf_ctx = _build_pdf_summary_context(_sample_result(), None, conn, None, None)
             rendered = env.from_string(_load_pdf_template_text()).render(context=pdf_ctx, print_css='')
@@ -101,8 +90,6 @@ class TestPdfTemplateAndSummaryHelpers:
             empty_ctx = _build_pdf_summary_context(empty_res, None, conn, None, None)
             rendered_empty = env.from_string(_load_pdf_template_text()).render(context=empty_ctx, print_css='')
             assert 'No antibody interpretation rows available.' in rendered_empty
-        finally:
-            conn.close()
 
 
 class TestBuildPdfDrugRows:
@@ -117,7 +104,7 @@ class TestBuildPdfDrugRows:
             project_name='T', reference_name='ref', reference_length_nt=1000,
             total_variants=1, variants_in_cds=1, resistance_hits=1, annotations=[ann],
         )
-        conn = _alg_conn({'name': 'drug_interpretation', 'method': 'by_phenotype'})
+        conn = make_report_db_conn({'name': 'drug_interpretation', 'method': 'by_phenotype'})
         ctx = build_report_context(res, similarity_high=1, similarity_moderate=0, project_conn=conn)
         row = _build_pdf_drug_rows(ctx['summary']['drug_table'])[0]
         assert row['method_badge_classes_by_method']['by_phenotype'] == 'is-resistant'
@@ -140,7 +127,7 @@ class TestBuildPdfDrugRows:
             project_name='T', reference_name='ref', reference_length_nt=1000,
             total_variants=2, variants_in_cds=2, resistance_hits=2, annotations=anns,
         )
-        conn = _alg_conn({
+        conn = make_report_db_conn({
             'name': 'drug_interpretation', 'method': 'by_ic50',
             'thresholds': {'susceptible': 0.0, 'resistant': 10.0, 'intermediate': 5.0},
         })
@@ -162,7 +149,7 @@ class TestBuildPdfDrugRows:
             project_name='T', reference_name='ref', reference_length_nt=1000,
             total_variants=1, variants_in_cds=1, resistance_hits=1, annotations=[ann],
         )
-        conn = _alg_conn(
+        conn = make_report_db_conn(
             {'name': 'drug_interpretation', 'method': 'by_phenotype'},
             {'name': 'drug_interpretation', 'method': 'by_ic50', 'thresholds': {'susceptible': 0.0, 'resistant': 10.0, 'intermediate': 5.0}},
         )
@@ -214,21 +201,47 @@ class TestJsonExportAndCrossExportConsistency:
             'config_digest': 'b' * 64,
             'inputs': {'vcf': {'filename': 'orig.vcf', 'sha256': 'c' * 64}},
         }
-        out_1 = export_results(
-            result, tmp_path / 'r1', extra_export_formats={'json'},
-            output_html_path=tmp_path / 'r1' / 'sample.report.html',
-            project_db_path=tmp_path / 'dir_one' / 'demo.db',
-            provenance=custom_prov,
-        )
-        out_2 = export_results(
-            result, tmp_path / 'r2', extra_export_formats={'json'},
-            output_html_path=tmp_path / 'r2' / 'sample.report.html',
-            project_db_path=tmp_path / 'dir_two' / 'demo.db',
-            provenance=custom_prov,
-        )
-        bytes_1 = out_1['json'].read_bytes()
-        bytes_2 = out_2['json'].read_bytes()
+        p1 = write_json(result, tmp_path / 'r1.results.json', project_db_path=tmp_path / 'dir_one' / 'demo.db', provenance=custom_prov)
+        p2 = write_json(result, tmp_path / 'r2.results.json', project_db_path=tmp_path / 'dir_two' / 'demo.db', provenance=custom_prov)
+        bytes_1, bytes_2 = p1.read_bytes(), p2.read_bytes()
         assert bytes_1 == bytes_2
         payload = json.loads(bytes_1.decode('utf-8'))
         assert payload['provenance'] == custom_prov
         assert payload['run']['project_db_path'] == 'demo.db'
+
+    def test_export_results_forwards_custom_cfg_and_normalizes_profiled_features_with_save_run(
+        self, tmp_path: Path,
+    ) -> None:
+        padded_feat = make_feature(name=' gag ', protein='Gag')
+        blank_feat = make_feature(id=2, name='   ', protein='Blank')
+        rg = ReferenceGroup(
+            reference_name='ref', reference_id=1, organism='test', reference_length_nt=100,
+            query_name='q1', query_sequence='ATGAAAGCTTAA',
+            feature_matches=[make_match(padded_feat), make_match(blank_feat)],
+        )
+        result = ProfilingResult(
+            project_name='Test', sample_name='S1', vcf_name='s.vcf',
+            references=[rg],
+        )
+        custom_cfg = dataclasses.replace(
+            CLI_CONFIG,
+            af_bins=CliAfBinsConfig(high=(0.60, 1.0), intermediate=(0.10, 0.59), low=(0.0, 0.09)),
+        )
+        with closing(make_report_db_conn(include_project=True)) as pconn:
+            out_default = export_results(
+                result, tmp_path / 'default', project_conn=pconn,
+                extra_export_formats={'json'}, output_html_path=tmp_path / 'default' / 's.report.html',
+            )
+            out_custom = export_results(
+                result, tmp_path / 'custom', project_conn=pconn, cfg=custom_cfg,
+                extra_export_formats={'json'}, output_html_path=tmp_path / 'custom' / 's.report.html',
+            )
+            with closing(init_results_db(tmp_path / 'res.db')) as rconn:
+                run_id = save_run(rconn, tmp_path / 'proj.db', pconn, result)
+                db_groups = load_run_reference_groups(rconn, run_id)
+
+        payload_default = json.loads(out_default['json'].read_text(encoding='utf-8'))
+        payload_custom = json.loads(out_custom['json'].read_text(encoding='utf-8'))
+        assert payload_custom['provenance']['config_digest'] != payload_default['provenance']['config_digest']
+        assert payload_custom['references'][0]['profiled_feature_names'] == ['gag']
+        assert db_groups[0]['profiled_feature_names'] == ['gag']
