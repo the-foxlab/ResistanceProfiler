@@ -894,3 +894,112 @@ class TestVcfBlockSubstitutionEndToEndV3:
         json_anns = reconstruct_annotations(jrows)
         assert json_anns[0].variant.haplotype_links == anns[0].variant.haplotype_links
         proj_conn.close()
+
+
+class TestVcfCliProvenanceAndMultiContigPersistence:
+    """VCF CLI provenance (with/without BAM) and two-contig single-reference persistence."""
+
+    def test_vcf_cli_records_bam_provenance_and_preserves_two_contigs_for_one_reference(
+        self, project_db: Path, tmp_path: Path,
+    ) -> None:
+        import json
+
+        import pysam
+        from typer.testing import CliRunner
+
+        from respro.cli.main import app
+        from respro.db.results import (
+            compute_file_sha256,
+            load_run,
+            load_run_from_json,
+            load_run_reference_groups,
+        )
+        from respro.db.schema import open_results_db
+
+        half = len(TINY_REF_SEQ) // 2
+        seq_1, seq_2 = TINY_REF_SEQ[:half], TINY_REF_SEQ[half:]
+        ref_fa = tmp_path / 'two_contigs.fasta'
+        ref_fa.write_text(f'>contig_1\n{seq_1}\n>contig_2\n{seq_2}\n', encoding='utf-8')
+        vcf = tmp_path / 'two_contigs.vcf'
+        vcf.write_text(
+            '##fileformat=VCFv4.2\n'
+            '##INFO=<ID=AF,Number=A,Type=Float,Description="AF">\n'
+            '##INFO=<ID=DP,Number=1,Type=Integer,Description="DP">\n'
+            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+            f'contig_1\t4\t.\t{seq_1[3]}\tG\t100\tPASS\tAF=0.95;DP=500\n'
+            f'contig_2\t4\t.\t{seq_2[3]}\tG\t100\tPASS\tAF=0.90;DP=500\n',
+            encoding='utf-8',
+        )
+
+        # Build a minimal coordinate-sorted BAM covering both contigs.
+        bam_path = tmp_path / 'reads.bam'
+        header = {
+            'HD': {'VN': '1.0', 'SO': 'coordinate'},
+            'SQ': [{'SN': 'contig_1', 'LN': len(seq_1)}, {'SN': 'contig_2', 'LN': len(seq_2)}],
+        }
+        with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
+            for ref_idx, seq in enumerate((seq_1, seq_2)):
+                for i in range(15):
+                    seg = pysam.AlignedSegment()
+                    seg.query_name = f'r_{ref_idx}_{i}'
+                    seg.query_sequence = seq
+                    seg.flag = 0
+                    seg.reference_id = ref_idx
+                    seg.reference_start = 0
+                    seg.mapping_quality = 60
+                    seg.cigar = ((0, len(seq)),)
+                    seg.query_qualities = pysam.qualitystring_to_array('I' * len(seq))
+                    seg.next_reference_id = -1
+                    seg.template_length = 0
+                    bam.write(seg)
+        pysam.index(str(bam_path))
+
+        rdb = tmp_path / 'results.db'
+        out_dir = tmp_path / 'vcf_bam_out'
+        res = CliRunner().invoke(app, [
+            'vcf', '--project', str(project_db), '--vcf', str(vcf), '--ref-fasta', str(ref_fa),
+            '--bam', str(bam_path), '--results-db', str(rdb), '--output', str(out_dir),
+            '--export', 'json', '--min-af', '0.01', '--min-depth', '10',
+        ])
+        assert res.exit_code == 0, res.output
+
+        json_path = list(out_dir.glob('*.results.json'))[0]
+        raw_json = json_path.read_text(encoding='utf-8')
+        assert str(tmp_path) not in raw_json
+        payload = json.loads(raw_json)
+        assert set(payload['provenance']['inputs']) == {'vcf', 'ref_fasta', 'bam'}
+        assert payload['provenance']['inputs']['bam'] == {
+            'filename': bam_path.name,
+            'sha256': compute_file_sha256(bam_path),
+        }
+        assert [(r['reference_name'], r['query_name']) for r in payload['references']] == [
+            ('tiny_ref', 'contig_1'),
+            ('tiny_ref', 'contig_2'),
+        ]
+
+        rconn = open_results_db(rdb)
+        db_run, _ = load_run(rconn, 1)
+        db_groups = load_run_reference_groups(rconn, 1)
+        rconn.close()
+        assert json.loads(db_run['provenance_json']) == payload['provenance']
+        assert [(g['reference_name'], g['query_name']) for g in db_groups] == [
+            ('tiny_ref', 'contig_1'),
+            ('tiny_ref', 'contig_2'),
+        ]
+
+        # Regenerating from DB and JSON both preserve both query_names cleanly.
+        for args, sub in (
+            (['--results-db', str(rdb), '--run-id', '1'], 'regen_db'),
+            (['--json', str(json_path)], 'regen_json'),
+        ):
+            rdir = tmp_path / sub
+            rr = CliRunner().invoke(app, [
+                'regenerate', *args, '--project', str(project_db), '--output', str(rdir), '--export', 'json',
+            ])
+            assert rr.exit_code == 0, rr.output
+            regen_json = list(rdir.glob('*.results.json'))[0]
+            regen_run, _, _, _, _ = load_run_from_json(regen_json)
+            assert [(r['reference_name'], r['query_name']) for r in regen_run['references']] == [
+                ('tiny_ref', 'contig_1'),
+                ('tiny_ref', 'contig_2'),
+            ]

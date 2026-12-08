@@ -9,6 +9,7 @@ import re
 import sqlite3
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from jinja2 import BaseLoader, Environment
 
@@ -30,10 +31,11 @@ from respro.db.models import (
 )
 from respro.db.report_queries import load_drug_kind_labels
 from respro.db.results import (
+    RESULTS_JSON_FORMAT_VERSION,
+    build_run_provenance,
     project_fingerprint,
     project_updated_at,
-    serialize_combined_states,
-    serialize_haplotype_links,
+    serialize_variant_result_row,
 )
 from respro.report.html.main import build_report_context, write_html
 from respro.report.plots import render_lollipop_plot_bytes
@@ -96,6 +98,7 @@ def export_results(
     similarity_high: int = 1,
     similarity_moderate: int = 0,
     cfg: CliConfig = CLI_CONFIG,
+    provenance: dict[str, Any] | None = None,
 ) -> dict[str, Path]:
     """Write HTML and any requested extra outputs (JSON, PDF, TSV), returning format -> path."""
     if output_html_path is None:
@@ -150,6 +153,7 @@ def export_results(
         outputs['json'] = write_json(
             result, output_dir / f'{stem}.results.json',
             project_conn=project_conn, project_db_path=project_db_path,
+            provenance=provenance,
         )
 
     if 'pdf' in requested_formats:
@@ -183,18 +187,28 @@ def write_json(
     output_path: Path,
     project_conn: sqlite3.Connection | None = None,
     project_db_path: Path | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> Path:
     """Write a single-run JSON document mirroring the ``results.db`` schema."""
     ref_by_chrom = build_reference_name_by_chrom(result)
+    provenance_payload = (
+        dict(provenance)
+        if provenance is not None
+        else build_run_provenance(
+            project_conn=project_conn,
+            cfg=CLI_CONFIG,
+            mode='fasta' if result.is_fasta_mode else 'vcf',
+        )
+    )
 
     run_payload = {
         'project_name': result.project_name,
-        'project_db_path': str(project_db_path) if project_db_path else '',
+        'project_db_path': Path(project_db_path).name if project_db_path else '',
         'project_fingerprint': project_fingerprint(project_conn) if project_conn is not None else '',
         'project_updated_at': project_updated_at(project_conn) if project_conn is not None else '',
         'reference_name': result.reference_name,
         'sample_name': result.sample_name,
-        'vcf_path': result.vcf_name,
+        'vcf_path': Path(result.vcf_name).name if result.vcf_name else '',
         'total_variants': result.total_variants,
         'variants_in_cds': result.variants_in_cds,
         'resistance_hits': result.resistance_hits,
@@ -205,40 +219,17 @@ def write_json(
         'coverage_assessed': int(result.coverage_assessed),
     }
 
-    variant_rows = []
-    for ann in result.annotations:
-        v = ann.variant
-        row = {
+    variant_rows = [
+        {
             'id': None,
-            'chrom': v.chrom,
-            'pos': v.pos,
-            'ref': v.ref,
-            'alt': v.alt,
-            'allele_freq': v.allele_freq,
-            'depth': v.depth,
-            'feature_name': ann.feature_name,
-            'reference_name': ref_by_chrom.get(v.chrom, ''),
-            'codon_pos': ann.codon_pos,
-            'ref_codon': ann.ref_codon,
-            'alt_codon': ann.alt_codon,
-            'ref_aa': ann.ref_aa,
-            'alt_aa': ann.alt_aa,
-            'consequence': ann.consequence,
-            'af_bin': ann.af_bin,
-            'rule_match': int(ann.is_resistance_hit),
-            'drug_hits': json.dumps(ann.drug_hits_json(), sort_keys=True),
-            'is_combined_codon_event': ann.is_combined_codon_event,
-            'combined_member_count': ann.combined_member_count,
-            'single_exchange_aa_freq': ann.single_exchange_aa_freq,
-            'rule_effect_aa_freq': json.dumps(ann.rule_effect_aa_freq, sort_keys=True),
-            'rule_effect_alt': json.dumps(ann.rule_effect_alt, sort_keys=True),
-            'freq_method': ann.freq_method,
-            'haplotype_links': serialize_haplotype_links(v.haplotype_links),
-            'combined_states': serialize_combined_states(ann.combined_states),
+            **serialize_variant_result_row(
+                ann,
+                reference_name=ref_by_chrom.get(ann.variant.chrom, ''),
+                include_variant_source=not result.is_fasta_mode,
+            ),
         }
-        if not result.is_fasta_mode:
-            row['variant_source'] = v.source
-        variant_rows.append(row)
+        for ann in result.annotations
+    ]
 
     coverage_rows = [
         {
@@ -288,6 +279,8 @@ def write_json(
     ]
 
     payload = {
+        'format_version': RESULTS_JSON_FORMAT_VERSION,
+        'provenance': provenance_payload,
         'run': run_payload,
         'variant_result': variant_rows,
         'coverage_gap': coverage_rows,

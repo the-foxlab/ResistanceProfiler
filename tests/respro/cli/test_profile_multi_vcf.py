@@ -475,7 +475,7 @@ class TestMultiReferencePersistenceAndReporting:
         rdb = tmp_path / 'results.db'
         rconn = init_results_db(rdb)
         try:
-            assert rconn.execute("SELECT value FROM results_meta WHERE key = 'results_schema_version'").fetchone()['value'] == '1'
+            assert rconn.execute("SELECT value FROM results_meta WHERE key = 'results_schema_version'").fetchone()['value'] == '2'
 
             # Two-ref run
             res2 = _assemble(multi_ref_db, f'>chrom_a\n{_REF_A_SEQ}\n>chrom_b\n{_REF_B_SEQ}\n', tmp_path)

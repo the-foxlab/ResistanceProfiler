@@ -530,6 +530,15 @@ class TestCompareSecurityAndAccuracyRegression:
         assert _build([p_spec], results_dir, project_databases_dir=pd_dir).feature_display_names == {'gag': 'SpecialGag'}
         assert not (pd_dir / 'db').exists()
 
+        # Filename-only project_db_path (path-free JSON export) resolves inside project_databases_dir
+        # while still enforcing WA-033 confinement against traversal and symlinks.
+        p_bare = _make_result_json(results_dir / 'bare.20260601.results.json', project_db_path=special_db.name)
+        assert _build([p_bare], results_dir, project_databases_dir=pd_dir).feature_display_names == {'gag': 'SpecialGag'}
+
+        for bad_bare in ('../outside.db', 'sub/outside.db', 'escape.db', '~/outside.db', '..'):
+            p_bad_bare = _make_result_json(results_dir / 'bad_bare.20260601.results.json', project_db_path=bad_bare)
+            assert _build([p_bad_bare], results_dir, project_databases_dir=pd_dir).feature_display_names == {}
+
 
 # ---------------------------------------------------------------------------
 # Endpoint-level tests

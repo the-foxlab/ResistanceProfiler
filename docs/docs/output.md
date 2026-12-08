@@ -65,16 +65,22 @@ Regenerated reports (`respro regenerate`) resolve the same labels from the proje
 
 ## JSON export (`*.results.json`)
 
-A structured, machine-readable export for automation and reproducibility.
+A structured, machine-readable, path-free export for automation and reproducibility.
 
 **Top-level sections:**
 
-- `run`
-- `variant_result`
-- `coverage_gap`
-- `formula_rule_hit`
-- `sample_classification`
-- `references`
+- `format_version` — integer format version (currently `2`). `respro regenerate --json` and web uploads enforce strict exact-version matching: missing, malformed, older, or newer versions are rejected immediately with a versioned error (no silent legacy fallback).
+- `provenance` — compact deterministic provenance object recording:
+  - `respro_version`: ResistanceProfiler version that produced the original run
+  - `project_content_hash`: SHA-256 hex digest of the canonical scientific tables in the project database (excluding the query-mapping cache and timestamps)
+  - `config_digest`: SHA-256 hex digest of scientific configuration parameters (`matching`, `similarity`, `codon`, `af_bins`, `af_bins_fasta`, `alignment`) plus CLI cutoffs (`mode`, `min_af`, `min_depth`)
+  - `inputs`: role-keyed input file digests (`consensus_fasta` in FASTA mode; `vcf`, `ref_fasta`, and optional `bam` in VCF mode), storing only `filename` (basename only) and `sha256`
+- `run` — run metadata and summary counts (`project_db_path` stores the database filename only; no absolute local filesystem paths are exported)
+- `variant_result` — lossless per-variant rows (internal and user-supplied coordinates, amino-acid consequences, `drug_hits` including rule `position` and `comment`, combined-codon states, `haplotype_links`, and `variant_source` in VCF mode)
+- `coverage_gap` — non-covered codon intervals
+- `formula_rule_hit` — fired combination rules (including formula `comment`, member `reference_identifier`, and contig-disambiguated `matched_variants`)
+- `sample_classification` — optional manual classifications
+- `references` — ordered per-contig reference groups (`reference_name`, `query_name`, and `profiled_feature_names`)
 
 **Best for:**
 
@@ -83,7 +89,7 @@ A structured, machine-readable export for automation and reproducibility.
 - data integration with external systems
 
 !!! important "Reproducible artifacts"
-    JSON exports are intended as reproducible artifacts and can be used directly with `respro regenerate --json`.
+    JSON exports are intended as portable, reproducible artifacts and can be used directly with `respro regenerate --json`. Re-exporting JSON during `respro regenerate` preserves the original `provenance` object unchanged.
 
 Regenerate a report from JSON:
 

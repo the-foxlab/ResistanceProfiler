@@ -552,6 +552,7 @@ class TestRateLimitsAndQuotas:
         vcf_id = upload_file(client, web_sample_vcf, 'vcf')
         ref_id = upload_file(client, web_sample_ref_fasta, 'fasta')
         bad_fp_json = json.dumps({
+            'format_version': 2,
             'run': {
                 'sample_name': 's',
                 'project_name': 'Demo',

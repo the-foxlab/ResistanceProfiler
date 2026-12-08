@@ -183,11 +183,18 @@ class TestJsonExportAndCrossExportConsistency:
         html_path = tmp_path / 'sample.report.html'
         outputs = export_results(
             result, tmp_path, extra_export_formats={'json'}, output_html_path=html_path,
+            project_db_path=tmp_path / 'nested' / 'my_project.db',
         )
-        payload = json.loads(outputs['json'].read_text(encoding='utf-8'))
+        raw_text = outputs['json'].read_text(encoding='utf-8')
+        assert str(tmp_path) not in raw_text
+        payload = json.loads(raw_text)
         assert set(payload.keys()) == {
-            'run', 'variant_result', 'coverage_gap', 'formula_rule_hit', 'sample_classification', 'references',
+            'format_version', 'provenance', 'run', 'variant_result', 'coverage_gap',
+            'formula_rule_hit', 'sample_classification', 'references',
         }
+        assert payload['format_version'] == 2
+        assert payload['run']['project_db_path'] == 'my_project.db'
+        assert isinstance(payload['provenance'], dict)
         assert isinstance(payload['run'], dict)
         for key in ('variant_result', 'coverage_gap', 'formula_rule_hit', 'sample_classification', 'references'):
             assert isinstance(payload[key], list)
@@ -198,3 +205,30 @@ class TestJsonExportAndCrossExportConsistency:
         assert payload['run']['sample_name'] in html
         assert payload['run']['reference_name'] in html
         assert str(len(payload['variant_result'])) in html
+
+    def test_json_export_is_deterministic_and_preserves_explicit_provenance(self, tmp_path: Path) -> None:
+        result = _sample_result()
+        custom_prov = {
+            'respro_version': '0.3.3',
+            'project_content_hash': 'a' * 64,
+            'config_digest': 'b' * 64,
+            'inputs': {'vcf': {'filename': 'orig.vcf', 'sha256': 'c' * 64}},
+        }
+        out_1 = export_results(
+            result, tmp_path / 'r1', extra_export_formats={'json'},
+            output_html_path=tmp_path / 'r1' / 'sample.report.html',
+            project_db_path=tmp_path / 'dir_one' / 'demo.db',
+            provenance=custom_prov,
+        )
+        out_2 = export_results(
+            result, tmp_path / 'r2', extra_export_formats={'json'},
+            output_html_path=tmp_path / 'r2' / 'sample.report.html',
+            project_db_path=tmp_path / 'dir_two' / 'demo.db',
+            provenance=custom_prov,
+        )
+        bytes_1 = out_1['json'].read_bytes()
+        bytes_2 = out_2['json'].read_bytes()
+        assert bytes_1 == bytes_2
+        payload = json.loads(bytes_1.decode('utf-8'))
+        assert payload['provenance'] == custom_prov
+        assert payload['run']['project_db_path'] == 'demo.db'

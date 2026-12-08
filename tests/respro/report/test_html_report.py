@@ -1192,4 +1192,8 @@ class TestDrugKindReportSurfaces:
 
         assert out_drug['tsv'].read_text().splitlines()[0] == out_ab['tsv'].read_text().splitlines()[0]
         assert '\tdrug\t' in out_ab['tsv'].read_text().splitlines()[0]
-        assert json.loads(out_drug['json'].read_text()) == json.loads(out_ab['json'].read_text())
+        payload_drug = json.loads(out_drug['json'].read_text())
+        payload_ab = json.loads(out_ab['json'].read_text())
+        # project_content_hash reflects the distinct drug.kind rows; every other exported field/key is unchanged.
+        assert payload_drug['provenance'].pop('project_content_hash') != payload_ab['provenance'].pop('project_content_hash')
+        assert payload_drug == payload_ab

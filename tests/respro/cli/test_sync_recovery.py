@@ -2,7 +2,7 @@
 Sync recovery without the query-reference cache.
 
 ``respro sync`` re-annotates stored runs; for FASTA-mode runs it must recover
-the profiled feature set from persisted run data (the ``profiled_feature``
+the profiled feature set from persisted run data (the ``run_reference_group``
 table), not from the project-DB query cache — the cache is privacy-minimal and
 stores only checksums and CIGAR mappings, so no query header or sequence can
 be recovered from it.
@@ -129,3 +129,71 @@ class TestSyncWithoutQueryCache:
         assert 'TestDrug' in html
         assert 'OtherDrug' in html
         assert 'Drugs assessed as sensitive' in html
+
+    def test_sync_preserves_multi_contig_run_reference_groups_and_refreshes_content_hash(
+        self, project_db: Path, tmp_path: Path,
+    ) -> None:
+        from respro.db.results import (
+            load_run,
+            load_run_reference_groups,
+            project_content_hash,
+        )
+        from respro.db.schema import open_project_db, open_results_db
+
+        # Two contigs mapping to tiny_ref: contig_a carries a SNP, contig_b has zero variants.
+        ref_fa = tmp_path / 'two_contigs.fasta'
+        ref_fa.write_text(
+            f'>contig_a\n{TINY_REF_SEQ}\n>contig_b\n{TINY_REF_SEQ}\n',
+            encoding='utf-8',
+        )
+        vcf = tmp_path / 'two_contigs.vcf'
+        vcf.write_text(
+            '##fileformat=VCFv4.2\n'
+            '##contig=<ID=contig_a>\n'
+            '##contig=<ID=contig_b>\n'
+            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+            'contig_a\t4\t.\tA\tG\t100\tPASS\tAF=0.95;DP=100\n',
+            encoding='utf-8',
+        )
+        results_db = tmp_path / 'results.db'
+        run_res = CliRunner().invoke(app, [
+            'vcf', '--project', str(project_db), '--vcf', str(vcf), '--ref-fasta', str(ref_fa),
+            '--results-db', str(results_db), '--output', str(tmp_path / 'live_out'),
+            '--min-af', '0.01', '--min-depth', '0',
+        ])
+        assert run_res.exit_code == 0, strip_ansi(run_res.output)
+
+        # Insert an extra zero-variant contig row directly into run_reference_group to verify sync preserves it.
+        rconn = open_results_db(results_db)
+        rconn.execute(
+            'INSERT INTO run_reference_group (run_id, group_order, reference_name, query_name, profiled_features_json) '
+            'VALUES (1, 1, ?, ?, ?)',
+            ('tiny_ref', 'contig_b', '[]'),
+        )
+        rconn.commit()
+        rconn.close()
+
+        # Mutate project rules, then sync.
+        pconn = open_project_db(project_db)
+        pconn.execute(
+            'INSERT INTO resistance_rule (feature_id, drug_id, position, mutation) VALUES (1, 1, 5, ?)',
+            ('V',),
+        )
+        pconn.commit()
+        updated_hash = project_content_hash(pconn)
+        pconn.close()
+
+        sync_res = CliRunner().invoke(app, [
+            'manage', 'results', str(results_db), '--sync', str(project_db),
+        ])
+        assert sync_res.exit_code == 0, strip_ansi(sync_res.output)
+
+        rconn = open_results_db(results_db)
+        run_dict, _ = load_run(rconn, 1)
+        groups = load_run_reference_groups(rconn, 1)
+        rconn.close()
+        assert json.loads(run_dict['provenance_json'])['project_content_hash'] == updated_hash
+        assert [(g['reference_name'], g['query_name'], g['profiled_feature_names']) for g in groups] == [
+            ('tiny_ref', 'contig_a', ['gag']),
+            ('tiny_ref', 'contig_b', []),
+        ]

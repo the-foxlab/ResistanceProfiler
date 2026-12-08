@@ -1307,43 +1307,52 @@ internal matching and storage.
 
 ## 12. Results persistence & regeneration
 
-### 12.1 Results database
+### 12.1 Results database & JSON format versioning
 
-Each profiling run is persisted to a separate **results database** (SQLite),
-distinct from the project database. The results DB stores:
+Each profiling run can be persisted to a standalone **results database** (SQLite, `RESULTS_SCHEMA_VERSION = 2`) and/or exported as a portable **results JSON** (`format_version = 2`). Both representations share one canonical `variant_result` row serializer and enforce a **strict exact-version compatibility policy** with no legacy fallback:
 
-- **Run metadata**: project name, project DB path, project fingerprint (UUID),
-  project last-updated timestamp, sample name, VCF path, variant counts, hit
-  counts, and FASTA/VCF mode flag.
-- **Variant results**: one row per annotated variant, including the remapped
-  internal coordinates, user-reference coordinates (for VCF mode), amino-acid
-  consequence, AF bin, rule match flag, drug hits (JSON), serialised
-  `haplotype_links` (`[[record_id, alt_id, af], ...]`), and the full serialised
-  Fréchet combined states.
-- **Coverage gaps**: one row per non-covered codon stretch.
-- **Formula rule hits**: one row per matched combination rule (serialised JSON).
-- **Profiled features**: the set of feature names evaluated for this run, so
-  regeneration can reconstruct the summary drug table (including zero-hit /
-  susceptible drugs) without the project DB's feature-mapping cache.
+- Opening or appending to a results DB validates `results_meta.results_schema_version == 2` *before* checking table/column structure, rejecting unversioned, malformed, older, and newer databases with a clear versioned error.
+- Loading a results JSON validates top-level `format_version == 2` (exact integer, rejecting missing, non-integer/boolean, older, and newer versions).
 
-### 12.2 Project fingerprint
+The results DB stores:
 
-The **project fingerprint** is a stable UUID assigned once at project creation
-and never changed. It is stored in the `project` table and copied into every
-results run row. Regeneration verifies that the stored fingerprint matches the
-supplied project DB's UUID and fails with an error on mismatch. Because the UUID
-is immutable across in-place `respro add` updates, the `project_updated_at`
-timestamp is also stored on each run for auditability.
+- **Run metadata (`run`)**: project name, project DB path, project fingerprint (UUID),
+  project last-updated timestamp, sample name, input name, variant counts, hit
+  counts, FASTA/VCF mode flag, coverage-assessed flag, and `provenance_json`.
+- **Variant results (`variant_result`)**: one row per annotated variant, including remapped
+  internal coordinates (`chrom`, `pos`, `ref`, `alt`), supplied-reference coordinates
+  (`user_chrom`, `user_pos`, `user_ref`, `user_alt` for VCF mode), amino-acid
+  consequence, AF bin, rule match flag, `drug_hits` JSON (including rule `position`,
+  `comment`, `source`, `rule_id`, `external_id`, and `reference_identifier`),
+  `variant_source`, serialised `haplotype_links` (`[[record_id, alt_id, af], ...]`),
+  and the full serialised Fréchet combined states.
+- **Coverage gaps (`coverage_gap`)**: one row per non-covered codon stretch.
+- **Formula rule hits (`formula_rule_hit`)**: one row per matched combination rule
+  (serialised JSON including formula `comment`, member `reference_identifier`, and
+  per-variant `chrom` for multi-contig disambiguation).
+- **Reference groups (`run_reference_group`)**: ordered `(group_order, reference_name, query_name, profiled_features_json)` rows persisted independently of `variant_result`. Loading them produces the exact same `references` shape as JSON exports, preserving multiple query contigs mapped to one internal reference, zero-variant contigs, and explicitly empty feature lists without needing the project DB's query-mapping cache.
 
-### 12.3 Deterministic regeneration
+### 12.2 Project fingerprint & deterministic provenance
 
-Regeneration reads a stored run from the results DB or results JSON and
-reproduces the HTML report (and optional exports) from the persisted annotations
-— **without** re-running alignment, variant emission, annotation, or rule
-matching. This guarantees deterministic reproduction against the originating
-project database. If the project database's rules were later updated via
-`respro add`, run `respro manage results --sync` to re-annotate stored runs
-before regenerating reports.
+Every run records two complementary project identifiers plus input/config provenance in `run.provenance_json` (and the top-level `provenance` object of `*.results.json`):
+
+- **Project fingerprint (`project_fingerprint`)**: an immutable UUID assigned once at project creation and never changed. Regeneration verifies that the stored UUID matches the active project DB and fails with a hard error on mismatch.
+- **Provenance object (`provenance`)**:
+  - `respro_version`: ResistanceProfiler version used for the original profiling run.
+  - `project_content_hash`: deterministic SHA-256 hex digest over the canonical scientific project tables (`reference`, `feature`, `drug`, `resistance_rule`, `resistance_formula_rule`, `resistance_formula_rule_member`, `interpretation_algorithm`), excluding the privacy-minimal `query_reference` cache and `project` timestamps.
+  - `config_digest`: deterministic SHA-256 hex digest over scientific `CliConfig` sections (`matching`, `similarity`, `codon`, `af_bins`, `af_bins_fasta`, `alignment`) plus CLI cutoffs (`mode`, `min_af`, `min_depth`). Operational settings (`timeouts`, `urls`, `parsing`) do not affect this digest.
+  - `inputs`: role-keyed SHA-256 digests (`consensus_fasta` in FASTA mode; `vcf`, `ref_fasta`, and optional `bam` in VCF mode), storing basenames only (`filename` + `sha256`).
+
+Exported JSON artifacts are **path-free**: `run.project_db_path`, `run.vcf_path`, and `provenance.inputs[*].filename` store basenames only, never local absolute filesystem paths.
+
+### 12.3 Deterministic regeneration & sync
+
+Regeneration reads a stored run from the results DB or results JSON and reproduces the HTML report (and optional exports) from the persisted annotations — **without** re-running alignment, variant emission, annotation, or rule matching.
+
+- **UUID mismatch**: hard error (cannot regenerate against a different project database).
+- **Content-hash drift**: when the UUID matches but `project_content_hash` differs (for example after an in-place `respro add`), `respro regenerate` logs a clear warning and proceeds.
+- **Re-exported JSON**: `respro regenerate --export json` preserves the original `provenance` object unchanged.
+- **Sync (`respro manage results --sync`)**: re-matches stored annotations against the updated project database's rules and refreshes `project_content_hash` alongside `project_updated_at` while keeping the original input hashes, `config_digest`, and `run_reference_group` rows intact.
 
 ---
 

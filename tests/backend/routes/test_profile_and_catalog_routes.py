@@ -313,6 +313,7 @@ class TestUploadRoutes:
                 'json',
                 'sample.results.json',
                 json.dumps({
+                    'format_version': 2,
                     'run': {
                         'project_name': 'demo',
                         'reference_name': 'tiny_ref',

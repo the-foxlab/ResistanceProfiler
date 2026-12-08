@@ -86,7 +86,13 @@ class TestProfileCli:
         assert 'resistance profile' in html and 'Test Project' in html and 'tiny_ref' in html
 
         payload = json.loads((out1 / f'{sample_vcf.stem}.results.json').read_text(encoding='utf-8'))
-        assert set(payload.keys()) == {'run', 'variant_result', 'coverage_gap', 'formula_rule_hit', 'sample_classification', 'references'}
+        assert set(payload.keys()) == {
+            'format_version', 'provenance', 'run', 'variant_result', 'coverage_gap',
+            'formula_rule_hit', 'sample_classification', 'references',
+        }
+        assert payload['format_version'] == 2
+        assert payload['run']['project_db_path'] == project_db.name
+        assert set(payload['provenance']['inputs']) == {'vcf', 'ref_fasta'}
         assert 'id' not in payload['run'] and all('run_id' not in r for r in payload['variant_result'])
 
         conn = sqlite3.connect(results_db)
