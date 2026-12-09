@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from respro.cli.init import init_project
+from respro.db.project_metadata import parse_metadata_tags
 from respro.io.maintained_db import (
     download_database_files,
     fetch_database_metadata,
@@ -29,6 +30,7 @@ _META_FIELDS = (
     ('website', 'Website'),
     ('license', 'License'),
     ('maintainer_update', 'Last updated'),
+    ('tags', 'Tags'),
     ('publication_pmid', 'Publication PMID'),
 )
 
@@ -92,14 +94,20 @@ def _list_command() -> None:
 
         lines = Text()
         lines.append('database_name: ', style='bold cyan')
-        lines.append(f'{db_name}\n', style='bold white')
+        lines.append(db_name, style='bold white')
         for key, label in _META_FIELDS:
             value = meta.get(key)
             if not value:
                 continue
-            text_val = ', '.join(str(v) for v in value) if isinstance(value, list) else str(value)
+            if key == 'tags':
+                text_val = '; '.join(parse_metadata_tags(value))
+                if not text_val:
+                    continue
+            else:
+                text_val = ', '.join(str(v) for v in value) if isinstance(value, list) else str(value)
+            lines.append('\n')
             lines.append(f'{label}: ', style='dim')
-            lines.append(text_val if key == 'publication_pmid' else f'{text_val}\n')
+            lines.append(text_val)
         console.print(Panel(lines, expand=False))
 
 

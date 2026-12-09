@@ -412,4 +412,183 @@ describe('standalone HTML report.js regressions', () => {
       URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
+
+  it('activates #tab-drug-information when clicking a renamed drug-information tab button', async () => {
+    document.body.innerHTML = `
+      <nav class="report-tabs">
+        <button class="tab-button active" data-tab="summary">Summary</button>
+        <button class="tab-button" data-tab="drug-information">Antibody Information</button>
+      </nav>
+      <main class="report-main">
+        <div id="tab-summary" class="tab-content active"></div>
+        <div id="tab-drug-information" class="tab-content"></div>
+      </main>
+    `;
+
+    await withReportDomCleanup(async () => {
+      const script = fs.readFileSync(REPORT_JS_PATH, 'utf8');
+      window.eval(script);
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+
+      const abButton = document.querySelector('[data-tab="drug-information"]');
+      expect(abButton.textContent).toBe('Antibody Information');
+      abButton.click();
+
+      expect(abButton.classList.contains('active')).toBe(true);
+      expect(document.getElementById('tab-drug-information').classList.contains('active')).toBe(true);
+      expect(document.getElementById('tab-summary').classList.contains('active')).toBe(false);
+    });
+  });
+
+  it('shrinks hosted iframe height on shorter tabs, handles open filter dropdowns, and keeps standalone mode unchanged', async () => {
+    const REPORT_CSS_PATH = path.resolve(
+      import.meta.dirname,
+      '../../../respro/report/static/report.css',
+    );
+    const reportCss = fs.readFileSync(REPORT_CSS_PATH, 'utf8');
+    expect(reportCss).toMatch(/:root\[data-embedded='true'\]\s+body,\s*:root\[data-embedded='true'\]\s+\.report-container\s*\{[^}]*min-height:\s*0;/);
+    expect(reportCss).toMatch(/:root\[data-embedded='true'\]\s+\.report-main\s*\{[^}]*flex:\s*none;[^}]*overflow-y:\s*visible;/);
+
+    const buildDom = () => {
+      document.body.innerHTML = `
+        <div class="report-container">
+          <nav class="report-tabs">
+            <button class="tab-button active" data-tab="tall">Tall</button>
+            <button class="tab-button" data-tab="short">Short</button>
+          </nav>
+          <main class="report-main">
+            <div id="tab-tall" class="tab-content active"></div>
+            <div id="tab-short" class="tab-content">
+              <details class="mutation-filter-menu" data-filter-group="feature">
+                <summary>Feature</summary>
+                <div class="mutation-filter-options"></div>
+              </details>
+            </div>
+          </main>
+        </div>
+      `;
+    };
+
+    // Standalone (window.parent === window): data-embedded must NOT be set.
+    document.documentElement.setAttribute('data-embedded', 'true');
+    buildDom();
+    await withReportDomCleanup(() => {
+      const script = fs.readFileSync(REPORT_JS_PATH, 'utf8');
+      window.eval(script);
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      expect(document.documentElement.hasAttribute('data-embedded')).toBe(false);
+    });
+
+    // Embedded (window.parent !== window): height adapts both up and down without
+    // being pinned by document.documentElement.scrollHeight (iframe viewport floor).
+    buildDom();
+    const container = document.querySelector('.report-container');
+    const tallTab = document.getElementById('tab-tall');
+    const shortTab = document.getElementById('tab-short');
+    const filterMenu = document.querySelector('.mutation-filter-menu');
+    const filterOptions = document.querySelector('.mutation-filter-options');
+
+    let shortHeight = 420;
+    const currentContentHeight = () => (tallTab.classList.contains('active') ? 2400 : shortHeight);
+
+    const parentPostMessage = vi.fn();
+    const fakeParent = { postMessage: parentPostMessage };
+    const origParentDescriptor = Object.getOwnPropertyDescriptor(window, 'parent');
+    const origResizeObserver = window.ResizeObserver;
+    const origDocElScrollHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'scrollHeight');
+
+    const observedTargets = [];
+    let resizeCallback = null;
+
+    Object.defineProperty(window, 'parent', { configurable: true, value: fakeParent });
+    // Simulate a tall iframe viewport where documentElement.scrollHeight stays pinned at 2400.
+    Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, get: () => 2400 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, get: currentContentHeight });
+    container.getBoundingClientRect = () => ({ top: 0, bottom: currentContentHeight(), height: currentContentHeight() });
+    filterOptions.getBoundingClientRect = () => (
+      filterMenu.open && shortTab.classList.contains('active')
+        ? { top: 200, bottom: 500, height: 300 }
+        : { top: 0, bottom: 0, height: 0 }
+    );
+
+    window.ResizeObserver = class {
+      constructor(cb) {
+        resizeCallback = cb;
+      }
+      observe(el) {
+        observedTargets.push(el);
+      }
+      disconnect() {}
+    };
+
+    try {
+      await withReportDomCleanup(() => {
+        const script = fs.readFileSync(REPORT_JS_PATH, 'utf8');
+        window.eval(script);
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+
+        expect(document.documentElement.getAttribute('data-embedded')).toBe('true');
+        expect(observedTargets).toEqual([container]);
+        expect(parentPostMessage).toHaveBeenLastCalledWith(
+          { type: 'respro:report-height', height: 2400 },
+          '*',
+        );
+
+        // Switching to the shorter tab shrinks the posted height even though
+        // documentElement.scrollHeight is still 2400.
+        document.querySelector('[data-tab="short"]').click();
+        expect(parentPostMessage).toHaveBeenLastCalledWith(
+          { type: 'respro:report-height', height: 420 },
+          '*',
+        );
+
+        // Unchanged ResizeObserver notification does not emit a duplicate message.
+        const countBefore = parentPostMessage.mock.calls.length;
+        resizeCallback();
+        expect(parentPostMessage.mock.calls.length).toBe(countBefore);
+
+        // Shrinking content inside the active tab (e.g. filtering rows) updates height.
+        shortHeight = 310;
+        resizeCallback();
+        expect(parentPostMessage).toHaveBeenLastCalledWith(
+          { type: 'respro:report-height', height: 310 },
+          '*',
+        );
+
+        // Opening an absolutely-positioned filter dropdown extends past container -> expands,
+        // and closing it shrinks back down cleanly.
+        filterMenu.open = true;
+        filterMenu.dispatchEvent(new Event('toggle'));
+        expect(parentPostMessage).toHaveBeenLastCalledWith(
+          { type: 'respro:report-height', height: 508 },
+          '*',
+        );
+
+        filterMenu.open = false;
+        filterMenu.dispatchEvent(new Event('toggle'));
+        expect(parentPostMessage).toHaveBeenLastCalledWith(
+          { type: 'respro:report-height', height: 310 },
+          '*',
+        );
+
+        // Switching back to the tall tab expands again.
+        document.querySelector('[data-tab="tall"]').click();
+        expect(parentPostMessage).toHaveBeenLastCalledWith(
+          { type: 'respro:report-height', height: 2400 },
+          '*',
+        );
+      });
+    } finally {
+      document.documentElement.removeAttribute('data-embedded');
+      if (origParentDescriptor) {
+        Object.defineProperty(window, 'parent', origParentDescriptor);
+      }
+      if (origDocElScrollHeight) {
+        Object.defineProperty(document.documentElement, 'scrollHeight', origDocElScrollHeight);
+      } else {
+        delete document.documentElement.scrollHeight;
+      }
+      window.ResizeObserver = origResizeObserver;
+    }
+  });
 });

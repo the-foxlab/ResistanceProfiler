@@ -24,9 +24,11 @@ from respro.db.results import (
     load_classifications,
     load_coverage_gaps,
     load_formula_rule_hits,
-    load_profiled_features,
     load_run,
     load_run_from_json,
+    load_run_reference_groups,
+    parse_provenance_json,
+    project_content_hash,
     reconstruct_annotations,
     reconstruct_formula_rule_hits,
     validate_project_fingerprint_match,
@@ -37,21 +39,6 @@ from respro.report.non_html_exports import export_results
 from respro.utils.cli_errors import cli_error, render_click_exception
 from respro.utils.files import resolve_output_file
 from respro.utils.logging import err_console
-
-
-def _collect_profiled_features_from_json(json_references: list[dict]) -> dict[str, list[str]]:
-    """Aggregate ``profiled_feature_names`` per reference name from a JSON export."""
-    by_ref: dict[str, list[str]] = {}
-    for ref in json_references:
-        name = ref.get('reference_name', '')
-        names = ref.get('profiled_feature_names') or []
-        if not name or not names:
-            continue
-        existing = by_ref.setdefault(name, [])
-        for fname in names:
-            if fname not in existing:
-                existing.append(fname)
-    return by_ref
 
 
 def _load_stored_run_payload(
@@ -66,19 +53,19 @@ def _load_stored_run_payload(
     list[CoverageGap],
     list[dict],
     list[dict],
-    dict[str, list[str]],
+    list[dict],
     str,
     str,
 ]:
-    """Load run metadata, rows, coverage gaps, formula hits, classifications, and profiled features."""
+    """Load run metadata, rows, coverage gaps, formula hits, classifications, and reference groups."""
     if json_input is not None:
         run_dict, variant_rows, coverage_gaps, formula_rows, classifications = load_run_from_json(
             json_input,
         )
-        profiled = _collect_profiled_features_from_json(run_dict.get('references') or [])
+        reference_groups = list(run_dict.get('references') or [])
         return (
             None, run_dict, variant_rows, coverage_gaps, formula_rows,
-            classifications, profiled, f'JSON {json_input.name}', f'Regenerating {json_input.name}…',
+            classifications, reference_groups, f'JSON {json_input.name}', f'Regenerating {json_input.name}…',
         )
 
     assert result_db is not None and run_id is not None
@@ -88,13 +75,13 @@ def _load_stored_run_payload(
         coverage_gaps = load_coverage_gaps(results_conn, run_id)
         formula_rows = load_formula_rule_hits(results_conn, run_id)
         classifications = load_classifications(results_conn, run_id)
-        profiled = load_profiled_features(results_conn, run_id)
+        reference_groups = load_run_reference_groups(results_conn, run_id)
     except Exception:
         results_conn.close()
         raise
     return (
         results_conn, run_dict, variant_rows, coverage_gaps, formula_rows,
-        classifications, profiled, f'run #{run_id}', f'Regenerating run #{run_id}…',
+        classifications, reference_groups, f'run #{run_id}', f'Regenerating run #{run_id}…',
     )
 
 
@@ -150,7 +137,7 @@ def regenerate(
 
         (
             results_conn, run_dict, variant_rows, coverage_gaps, formula_rows,
-            sample_classifications, profiled_by_ref, run_label, status_label,
+            sample_classifications, reference_groups, run_label, status_label,
         ) = _load_stored_run_payload(json_input=json_input, result_db=result_db, run_id=run_id)
 
         project_conn = open_project_db(project)
@@ -164,12 +151,31 @@ def regenerate(
         else:
             log.warning('%s has no stored fingerprint — skipping project validation.', run_label)
 
+        original_provenance = (
+            dict(run_dict.get('provenance') or {})
+            if json_input is not None
+            else parse_provenance_json(run_dict.get('provenance_json'))
+        )
+        stored_content_hash = str(original_provenance.get('project_content_hash') or '')
+        if stored_content_hash:
+            current_content_hash = project_content_hash(project_conn)
+            if stored_content_hash != current_content_hash:
+                log.warning(
+                    '%s was created against a different project database state '
+                    '(stored project_content_hash=%s, current=%s). '
+                    'Proceeding with regeneration; run `respro manage results --sync` '
+                    'to re-annotate stored results against updated rules.',
+                    run_label,
+                    stored_content_hash[:12],
+                    current_content_hash[:12],
+                )
+
         is_fasta_mode = bool(run_dict.get('is_fasta_mode', 0))
         af_bins = (cfg.af_bins_fasta if is_fasta_mode else cfg.af_bins).as_dict()
         annotations = assign_af_bins(reconstruct_annotations(variant_rows), bins=af_bins)
         formula_hits = reconstruct_formula_rule_hits(formula_rows, annotations)
         references, all_features, all_rules, all_rule_feature_names, primary_organism = (
-            reconstruct_reference_groups(project_conn, run_dict, variant_rows, profiled_by_ref)
+            reconstruct_reference_groups(project_conn, run_dict, variant_rows, reference_groups)
         )
 
         result = ProfilingResult(
@@ -205,6 +211,7 @@ def regenerate(
                 similarity_high=cfg.similarity.high,
                 similarity_moderate=cfg.similarity.moderate,
                 cfg=cfg,
+                provenance=original_provenance,
             )
 
         console.print(Panel(

@@ -458,6 +458,29 @@ class TestMaintainedDbCli:
         assert result.exit_code == 0
         for expected in ('hsv_daehne_jaki', 'HSV resistance database.', 'CC-BY-4.0'):
             assert expected in result.output
+        assert 'Tags:' not in result.output
+
+    @pytest.mark.parametrize(
+        ('tags_value', 'expected_line'),
+        [
+            (['HIV', 'clinical'], 'Tags: HIV; clinical'),
+            ('HIV; clinical', 'Tags: HIV; clinical'),
+        ],
+        ids=['list-tags', 'string-tags'],
+    )
+    def test_list_renders_tags_before_pmid_with_clean_line_breaks(
+        self, tags_value: object, expected_line: str,
+    ) -> None:
+        meta_with_tags = {**_METADATA, 'tags': tags_value}
+        with (
+            patch('respro.cli.maintained_db.list_maintained_databases', return_value=['hsv_daehne_jaki']),
+            patch('respro.cli.maintained_db.fetch_database_metadata', return_value=meta_with_tags),
+        ):
+            result = runner.invoke(app, ['databases', '--list'])
+        assert result.exit_code == 0
+        assert expected_line in result.output
+        assert result.output.index(expected_line) < result.output.index('Publication PMID: 12345678')
+        assert f'{expected_line}Publication PMID' not in result.output
 
     def test_list_empty_and_network_error(self) -> None:
         with patch('respro.cli.maintained_db.list_maintained_databases', return_value=[]):

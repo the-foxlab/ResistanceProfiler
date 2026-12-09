@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from respro.core.formula import FORMULA_OPERATORS, parse_formula_expression
-from respro.db.drugs import get_or_create_drug_id
+from respro.db.drugs import DRUG_KIND_LABELS, get_or_create_drug_id
 from respro.db.models import INTERNAL_FORMULA_COMPONENT_DRUG_NAME
 from respro.db.rules.alleles import (
     RE_ANCHORLESS_DEL,
@@ -46,6 +46,7 @@ class _PreparedAtomicRule:
     feature_name: str
     feature_id: int
     drug_name: str
+    drug_kind: str
     external_id: str
     reference_identifier: str
     position_raw: str
@@ -66,6 +67,7 @@ class _PreparedAtomicRule:
 class _PreparedFormulaRule:
     formula_id: str
     drug_name: str
+    drug_kind: str
     label: str
     normalized_expression: str
     referenced_ids: list[str]
@@ -184,6 +186,7 @@ def load_resistance_rules(
         reader = csv.DictReader(fh, delimiter='\t')
         all_rows = list(reader)
 
+    drug_column, drug_kind = _resolve_drug_header(reader.fieldnames)
     declared_external_ids = _validate_rules_header_and_collect_ids(
         conn, all_rows, reader.fieldnames,
     )
@@ -191,6 +194,7 @@ def load_resistance_rules(
     state = _AtomicLoadState()
     prepared_rows = _prepare_atomic_rule_rows(
         all_rows, features_by_name, known_ref_ids, require_external_ids, state,
+        drug_column=drug_column, drug_kind=drug_kind,
     )
 
     # Validate completely before inserting anything so invalid TSVs never partially mutate SQLite.
@@ -204,6 +208,27 @@ def load_resistance_rules(
     _log_atomic_skip_warnings(state, skipped_duplicates_detail)
     logger.info('Loaded %d single resistance rule(s)', count)
     return count, declared_external_ids, state.skipped_external_ids
+
+
+def _resolve_drug_header(fieldnames: Sequence[str] | None) -> tuple[str, str]:
+    """Validate and return ``(raw_column, drug_kind)`` matching an accepted drug header."""
+    accepted = ', '.join(repr(col) for col in sorted(DRUG_KIND_LABELS))
+    matches = [
+        (col, stripped)
+        for col in (fieldnames or [])
+        if col and (stripped := col.strip()) in DRUG_KIND_LABELS
+    ]
+    if not matches:
+        raise ValueError(
+            f'Rules validation failed:\n- missing required drug column; '
+            f'expected exactly one of: {accepted}'
+        )
+    if len(matches) > 1:
+        found = ', '.join(repr(stripped) for _, stripped in matches)
+        raise ValueError(
+            f'Rules validation failed:\n- only one drug column is allowed; found {found}'
+        )
+    return matches[0]
 
 
 def _validate_ic50_alias_headers(fieldnames: Sequence[str] | None) -> None:
@@ -262,6 +287,9 @@ def _prepare_atomic_rule_rows(
     known_ref_ids: set[str],
     require_external_ids: bool,
     state: _AtomicLoadState,
+    *,
+    drug_column: str,
+    drug_kind: str,
 ) -> list[_PreparedAtomicRule]:
     """Normalize and validate all atomic rule rows without modifying SQLite."""
     coord_base = detect_coordinate_base(
@@ -309,13 +337,15 @@ def _prepare_atomic_rule_rows(
                 )
             continue
 
-        drug_name = get_value(row, 'antiviral')
+        drug_name = get_value(row, drug_column)
+        row_drug_kind = drug_kind
         external_id = get_value(row, 'member_id', 'rule_id')
         if not drug_name:
             if require_external_ids and external_id:
                 drug_name = INTERNAL_FORMULA_COMPONENT_DRUG_NAME
+                row_drug_kind = 'drug'
             else:
-                state.errors.append(f'Rule for feature {feature_name!r} has no antiviral value')
+                state.errors.append(f'Rule for feature {feature_name!r} has no {drug_kind} value')
                 continue
 
         position_raw = get_value(row, 'position')
@@ -419,6 +449,7 @@ def _prepare_atomic_rule_rows(
             feature_name=feature_name,
             feature_id=feature_id,
             drug_name=drug_name,
+            drug_kind=row_drug_kind,
             external_id=external_id,
             reference_identifier=reference_identifier,
             position_raw=position_raw,
@@ -445,13 +476,13 @@ def _insert_prepared_atomic_rules(
     publication_lookup_failures: list[str] | None,
 ) -> tuple[int, list[str]]:
     """Insert validated atomic rules and link publications."""
-    drug_cache: dict[str, int] = {}
+    drug_cache: dict[str, tuple[int, str]] = {}
     pub_cache: dict[str, int] = {}
     count = 0
     skipped_duplicates: list[str] = []
 
     for rule in prepared_rows:
-        drug_id = get_or_create_drug_id(conn, project_id, rule.drug_name, drug_cache)
+        drug_id = get_or_create_drug_id(conn, project_id, rule.drug_name, drug_cache, kind=rule.drug_kind)
         if not rule.external_id and _rule_exists(
             conn,
             feature_id=rule.feature_id,
@@ -550,11 +581,14 @@ def load_formula_rules(
     conn.row_factory = sqlite3.Row
     with open(formula_rules_tsv, newline='') as fh:
         reader = csv.DictReader(fh, delimiter='\t')
+        drug_column, drug_kind = _resolve_drug_header(reader.fieldnames)
         _validate_ic50_alias_headers(reader.fieldnames)
         rows = list(reader)
 
     errors: list[str] = []
-    parsed_rows, skipped_validation = _parse_formula_rows(rows, errors)
+    parsed_rows, skipped_validation = _parse_formula_rows(
+        rows, errors, drug_column=drug_column, drug_kind=drug_kind,
+    )
     if skipped_validation:
         logger.warning(
             '%d formula rule(s) skipped due to duplicates or conflicts:\n%s',
@@ -567,6 +601,7 @@ def load_formula_rules(
     prepared, skipped_missing_members = _prepare_formula_rows(
         conn, project_id, parsed_rows, rule_ids_by_external_id,
         declared_atomic_ids, skipped_atomic_ids, errors,
+        drug_column=drug_column, drug_kind=drug_kind,
     )
 
     if skipped_missing_members:
@@ -592,6 +627,9 @@ def load_formula_rules(
 def _parse_formula_rows(
     rows: list[dict[str, str]],
     errors: list[str],
+    *,
+    drug_column: str,
+    drug_kind: str,
 ) -> tuple[list[tuple[dict[str, str], str, list[str]]], list[str]]:
     """Validate required fields, parse expressions, and deduplicate intra-file formula rows."""
     formula_id_to_row: dict[str, int] = {}
@@ -601,7 +639,7 @@ def _parse_formula_rows(
 
     for row_number, row in enumerate(rows, start=2):
         formula_id = get_value(row, 'group_id', 'formula_id')
-        drug_name = get_value(row, 'antiviral')
+        drug_name = get_value(row, drug_column)
         expression = get_value(row, 'expression', 'formula')
         context = f'Formula rule row {row_number}'
 
@@ -609,7 +647,7 @@ def _parse_formula_rows(
             errors.append(f'{context}: missing required field formula_id')
             continue
         if not drug_name:
-            errors.append(f'{context}: missing required field antiviral')
+            errors.append(f'{context}: missing required field {drug_kind}')
             continue
         if not expression:
             errors.append(f'{context}: missing required field expression')
@@ -661,6 +699,9 @@ def _prepare_formula_rows(
     declared_atomic_ids: set[str] | None,
     skipped_atomic_ids: dict[str, str] | None,
     errors: list[str],
+    *,
+    drug_column: str,
+    drug_kind: str,
 ) -> tuple[list[_PreparedFormulaRule], list[str]]:
     """Validate member presence, normalize metrics, and check DB collisions read-only."""
     prepared: list[_PreparedFormulaRule] = []
@@ -668,7 +709,7 @@ def _prepare_formula_rows(
 
     for row, normalized_expr, referenced_ids in parsed_rows:
         formula_id = get_value(row, 'group_id', 'formula_id')
-        drug_name = get_value(row, 'antiviral')
+        drug_name = get_value(row, drug_column)
         missing = sorted(r for r in referenced_ids if r not in rule_ids_by_external_id)
         if missing:
             reasons = []
@@ -710,6 +751,7 @@ def _prepare_formula_rows(
         prepared.append(_PreparedFormulaRule(
             formula_id=formula_id,
             drug_name=drug_name,
+            drug_kind=drug_kind,
             label=get_value(row, 'label'),
             normalized_expression=normalized_expr,
             referenced_ids=referenced_ids,
@@ -734,11 +776,11 @@ def _insert_prepared_formula_rules(
     publication_lookup_failures: list[str] | None,
 ) -> int:
     """Insert validated formula rules, member links, feature flags, and publications."""
-    drug_cache: dict[str, int] = {}
+    drug_cache: dict[str, tuple[int, str]] = {}
     pub_cache: dict[str, int] = {}
 
     for rule in prepared_rows:
-        drug_id = get_or_create_drug_id(conn, project_id, rule.drug_name, drug_cache)
+        drug_id = get_or_create_drug_id(conn, project_id, rule.drug_name, drug_cache, kind=rule.drug_kind)
         cur = conn.execute(
             'INSERT INTO resistance_formula_rule '
             '(drug_id, formula_id, label, normalized_expression, phenotype, '

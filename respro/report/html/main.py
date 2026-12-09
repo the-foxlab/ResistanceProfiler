@@ -15,6 +15,7 @@ from respro.db.report_queries import (
     load_drug_alias_map,
     load_drug_cards,
     load_drug_class_map,
+    load_drug_kind_labels,
     load_feature_cards,
     load_numeric_metric_thresholds,
 )
@@ -136,6 +137,7 @@ def build_report_context(
     metric_thresholds = load_numeric_metric_thresholds(project_conn)
     drug_class_map = load_drug_class_map(project_conn)
     drug_alias_map = load_drug_alias_map(project_conn)
+    drug_kind_label, drug_kind_plural = load_drug_kind_labels(project_conn)
     database_hits = build_database_hits_rows(
         result, project_conn, display_names, metric_thresholds, drug_class_map, drug_alias_map,
         reference_name_by_chrom=reference_name_by_chrom, cfg=cfg,
@@ -160,6 +162,8 @@ def build_report_context(
         formula_hit_annotation_ids=formula_hit_annotation_ids,
         is_multi_species=is_multi_species,
         reference_name_by_chrom=reference_name_by_chrom,
+        drug_kind_label=drug_kind_label,
+        drug_kind_plural=drug_kind_plural,
     )
 
     db_drug_cards_by_name = {
@@ -188,6 +192,8 @@ def build_report_context(
         'title': f'Report: {title_source} resistance profile',
         'favicon': load_svg_data_url('favicon.svg'),
         'is_multi_species': is_multi_species,
+        'drug_kind_label': drug_kind_label,
+        'drug_kind_plural': drug_kind_plural,
         'header': {
             'title': f'Report: {title_source} resistance profile',
             'version': __version__,
@@ -198,12 +204,16 @@ def build_report_context(
             'meta_secondary': ' · '.join(part for part in secondary_parts if part),
         },
         'tabs': [
-            'Summary',
-            'Database Hits',
-            *(['Similarity to Database Entries'] if similarity_entries['count'] else []),
-            'All Mutations',
-            'Sequence Feature Information',
-            'Drug Information',
+            {'id': 'summary', 'label': 'Summary'},
+            {'id': 'database-hits', 'label': 'Database Hits'},
+            *(
+                [{'id': 'similarity-to-database-entries', 'label': 'Similarity to Database Entries'}]
+                if similarity_entries['count']
+                else []
+            ),
+            {'id': 'all-mutations', 'label': 'All Mutations'},
+            {'id': 'sequence-feature-information', 'label': 'Sequence Feature Information'},
+            {'id': 'drug-information', 'label': f'{drug_kind_label} Information'},
         ],
         'thresholds': {
             'similarity_high': similarity_high,

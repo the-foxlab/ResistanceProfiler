@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="660" viewBox="0 0 1120 660">
+  <rect x="0" y="0" width="1120" height="660" fill="#ffffff"/>
+  <text x="32.0" y="36.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">High-Level Architecture of respro/</text>
+  <text x="32.0" y="55.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#475569">Package boundaries, core scientific pipeline, persistence layer, and reporting modules (Python library &amp; CLI only)</text>
+  <line x1="32.0" y1="66.0" x2="1088.0" y2="66.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <rect x="28.0" y="82.0" width="1064.0" height="554.0" rx="6.0" fill="#ffffff" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="6,4"/>
+  <rect x="42.0" y="71.0" width="86.0" height="22.0" rx="3.0" fill="#ffffff" stroke="#334155" stroke-width="1.0"/>
+  <text x="85.0" y="85.8" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="bold" fill="#0f172a">respro/</text>
+  <rect x="48.0" y="104.0" width="776.0" height="92.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="48.0" y="104.0" width="776.0" height="24.0" rx="5.0" fill="#dfeeee" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="48.6" y="122.0" width="774.8" height="6.0" rx="0.0" fill="#dfeeee" stroke="none"/>
+  <line x1="48.0" y1="128.0" x2="824.0" y2="128.0" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="58.0" y="120.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#164e52">respro/cli/  —  Command-Line Interface (Typer)</text>
+  <text x="59.0" y="144.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">main.py (CLI router)  •  init.py (build project DB)  •  fasta.py (respro fasta)  •  vcf.py (respro vcf)</text>
+  <text x="59.0" y="162.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">classify.py  •  manage.py  •  regenerate.py  •  maintained_db.py  •  sync.py  •  profile_helpers.py</text>
+  <rect x="852.0" y="104.0" width="220.0" height="92.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="852.0" y="104.0" width="220.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="852.6" y="122.0" width="218.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="852.0" y1="128.0" x2="1072.0" y2="128.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="862.0" y="120.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">respro/config/</text>
+  <text x="863.0" y="144.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">defaults.toml (μ = 2/3, MAPQ,</text>
+  <text x="863.0" y="159.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  alignment, AF bins, URLs)</text>
+  <text x="863.0" y="175.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">cli_settings.py (overrides)</text>
+  <rect x="48.0" y="230.0" width="212.0" height="276.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="48.0" y="230.0" width="212.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="48.6" y="248.0" width="210.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="48.0" y1="254.0" x2="260.0" y2="254.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="58.0" y="246.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">respro/io/</text>
+  <text x="59.0" y="270.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">Input Parsers &amp; Fetchers:</text>
+  <text x="59.0" y="287.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• reference.py  (FASTA)</text>
+  <text x="59.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• vcf.py        (pysam VCF)</text>
+  <text x="59.0" y="321.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• genbank.py    (CDS/exons)</text>
+  <text x="59.0" y="338.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• maintained_db.py</text>
+  <text x="59.0" y="355.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155"></text>
+  <text x="59.0" y="372.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">External Enrichment:</text>
+  <text x="59.0" y="389.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• pubchem.py</text>
+  <text x="59.0" y="406.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• publications.py</text>
+  <text x="59.0" y="423.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• wikipedia.py</text>
+  <text x="59.0" y="440.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• http.py</text>
+  <rect x="288.0" y="230.0" width="536.0" height="276.0" rx="5.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.5"/>
+  <rect x="288.0" y="230.0" width="536.0" height="26.0" rx="5.0" fill="#dce7f5" stroke="#4a6b9c" stroke-width="1.5"/>
+  <rect x="289.0" y="250.0" width="534.0" height="6.0" rx="0.0" fill="#dce7f5" stroke="none"/>
+  <line x1="288.0" y1="256.0" x2="824.0" y2="256.0" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="300.0" y="247.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#1e3a5f">respro/core/  —  Scientific Profiling Engine</text>
+  <rect x="302.0" y="266.0" width="508.0" height="48.0" rx="4.0" fill="#ffffff" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="313.0" y="285.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">1. Sequence Alignment &amp; Coordinates</text>
+  <text x="313.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#334155">alignment.py (mappy)  •  query.py  •  coordinates.py (5 spaces, intron splicing)</text>
+  <rect x="302.0" y="326.0" width="508.0" height="48.0" rx="4.0" fill="#ffffff" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="313.0" y="345.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">2. Remapping &amp; Coverage Assessment</text>
+  <text x="313.0" y="362.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#334155">fasta_to_vcf.py  •  vcf_to_reference/ (apply, align, validate)  •  vcf_coverage.py</text>
+  <rect x="302.0" y="386.0" width="508.0" height="48.0" rx="4.0" fill="#ffffff" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="313.0" y="405.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">3. Codon Translation &amp; Co-Occurrence</text>
+  <text x="313.0" y="422.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#334155">annotation.py  •  codons.py  •  combined_snp.py (BAM phasing)  •  frechet.py</text>
+  <rect x="302.0" y="446.0" width="508.0" height="48.0" rx="4.0" fill="#ffffff" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="313.0" y="465.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">4. Rule Matching &amp; Drug Interpretation</text>
+  <text x="313.0" y="482.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#334155">rules.py  •  formula.py (AST)  •  algorithms.py  •  phenotype_ranks.py</text>
+  <line x1="556.0" y1="314.0" x2="556.0" y2="322.1" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="556.0,326.0 553.8,321.0 558.2,321.0" fill="#4a6b9c"/>
+  <line x1="556.0" y1="374.0" x2="556.0" y2="382.1" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="556.0,386.0 553.8,381.0 558.2,381.0" fill="#4a6b9c"/>
+  <line x1="556.0" y1="434.0" x2="556.0" y2="442.1" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="556.0,446.0 553.8,441.0 558.2,441.0" fill="#4a6b9c"/>
+  <rect x="852.0" y="230.0" width="220.0" height="276.0" rx="5.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="852.0" y="230.0" width="220.0" height="24.0" rx="5.0" fill="#fdeac6" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="852.6" y="248.0" width="218.8" height="6.0" rx="0.0" fill="#fdeac6" stroke="none"/>
+  <line x1="852.0" y1="254.0" x2="1072.0" y2="254.0" stroke="#d97706" stroke-width="1.0"/>
+  <text x="862.0" y="246.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#92400e">respro/report/</text>
+  <text x="863.0" y="270.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">Interactive HTML Report:</text>
+  <text x="863.0" y="287.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• html/ (main, cards, tables,</text>
+  <text x="863.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  summary, drug_interp.)</text>
+  <text x="863.0" y="321.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• templates/ &amp; static/</text>
+  <text x="863.0" y="338.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155"></text>
+  <text x="863.0" y="355.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">Plots &amp; Exports:</text>
+  <text x="863.0" y="372.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• plots.py</text>
+  <text x="863.0" y="389.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• alignment_visualization.py</text>
+  <text x="863.0" y="406.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• palette.py</text>
+  <text x="863.0" y="423.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• non_html_exports.py</text>
+  <text x="863.0" y="440.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  (PDF, JSON, TSV)</text>
+  <rect x="48.0" y="534.0" width="776.0" height="88.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="48.0" y="534.0" width="776.0" height="24.0" rx="5.0" fill="#d6efe0" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="48.6" y="552.0" width="774.8" height="6.0" rx="0.0" fill="#d6efe0" stroke="none"/>
+  <line x1="48.0" y1="558.0" x2="824.0" y2="558.0" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="58.0" y="550.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#14532d">respro/db/  —  SQLite Persistence (Project DB &amp; Results DB)</text>
+  <text x="59.0" y="574.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">schema.py  •  models.py  •  features.py  •  drugs.py  •  rules/ (importer, normalize, alleles, features, publications)</text>
+  <text x="59.0" y="591.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">rules_queries.py  •  algorithms.py  •  results.py  •  report_queries.py  •  cache.py  •  project_metadata.py</text>
+  <rect x="852.0" y="534.0" width="220.0" height="88.0" rx="5.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="852.0" y="534.0" width="220.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="852.6" y="552.0" width="218.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="852.0" y1="558.0" x2="1072.0" y2="558.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="862.0" y="550.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">respro/utils/</text>
+  <text x="863.0" y="574.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">Shared Cross-Cutting Helpers:</text>
+  <text x="863.0" y="590.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• cli_errors.py  •  files.py</text>
+  <text x="863.0" y="606.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• logging.py</text>
+  <line x1="154.0" y1="196.0" x2="154.0" y2="224.8" stroke="#2f7d80" stroke-width="1.4"/>
+  <polygon points="154.0,230.0 150.9,223.2 157.1,223.2" fill="#2f7d80"/>
+  <line x1="556.0" y1="196.0" x2="556.0" y2="224.8" stroke="#2f7d80" stroke-width="1.4"/>
+  <polygon points="556.0,230.0 552.9,223.2 559.1,223.2" fill="#2f7d80"/>
+  <polyline points="790.0,196.0 790.0,213.0 962.0,213.0 962.0,224.8" fill="none" stroke="#2f7d80" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="962.0,230.0 958.9,223.2 965.1,223.2" fill="#2f7d80"/>
+  <line x1="852.0" y1="150.0" x2="829.2" y2="150.0" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <polygon points="824.0,150.0 830.8,146.9 830.8,153.1" fill="#475569"/>
+  <line x1="260.0" y1="368.0" x2="282.8" y2="368.0" stroke="#334155" stroke-width="1.6"/>
+  <polygon points="288.0,368.0 281.2,371.1 281.2,364.9" fill="#334155"/>
+  <line x1="824.0" y1="368.0" x2="846.8" y2="368.0" stroke="#334155" stroke-width="1.6"/>
+  <polygon points="852.0,368.0 845.2,371.1 845.2,364.9" fill="#334155"/>
+  <line x1="526.0" y1="506.0" x2="526.0" y2="528.8" stroke="#1e8449" stroke-width="1.4"/>
+  <polygon points="526.0,534.0 522.9,527.2 529.1,527.2" fill="#1e8449"/>
+  <line x1="586.0" y1="534.0" x2="586.0" y2="511.2" stroke="#1e8449" stroke-width="1.4"/>
+  <polygon points="586.0,506.0 589.1,512.8 582.9,512.8" fill="#1e8449"/>
+  <text x="518.0" y="524.0" text-anchor="end" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.8" font-weight="normal" fill="#14532d">save runs</text>
+  <text x="594.0" y="524.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.8" font-weight="normal" fill="#14532d">CDS &amp; rules</text>
+  <line x1="154.0" y1="506.0" x2="154.0" y2="528.8" stroke="#1e8449" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <polygon points="154.0,534.0 150.9,527.2 157.1,527.2" fill="#1e8449"/>
+  <text x="162.0" y="524.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="8.8" font-weight="normal" fill="#14532d">init import</text>
+  <polyline points="824.0,550.0 838.0,550.0 838.0,486.0 846.8,486.0" fill="none" stroke="#1e8449" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="852.0,486.0 845.2,489.1 845.2,482.9" fill="#1e8449"/>
+</svg>

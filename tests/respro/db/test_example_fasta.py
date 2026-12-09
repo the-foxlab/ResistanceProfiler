@@ -71,12 +71,13 @@ class TestExampleFastaSchema:
         db_path = tmp_path / 'fresh.db'
         conn = create_schema(db_path)
         conn.execute("INSERT INTO project (name, schema_version, uuid) VALUES ('P', 1, 'u')")
-        conn.execute('UPDATE project SET example_fasta = ? WHERE id = 1', (_EXAMPLE_FASTA,))
+        conn.execute('UPDATE project SET example_fasta = ?, metadata_tags = ? WHERE id = 1', (_EXAMPLE_FASTA, 'HIV; clinical'))
 
         summary = get_project_summary_for_display(conn)
         conn.close()
 
         assert summary['example_fasta'] == _EXAMPLE_FASTA
+        assert summary['metadata_tags'] == 'HIV; clinical'
 
     def test_example_fasta_column_in_schema_sql(self) -> None:
         assert 'example_fasta' in PROJECT_SCHEMA_SQL

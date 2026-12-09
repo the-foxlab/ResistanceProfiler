@@ -6,6 +6,7 @@ import dataclasses
 import json
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,9 @@ from respro.report.html.tables import (
     build_database_hits_rows,
     build_potential_effects_rows,
 )
+from respro.report.non_html_exports import export_results
 from tests.conftest import make_profiling_result
+from tests.helpers.db_factory import make_report_db_conn as _alg_conn
 from tests.helpers.models import (
     make_annotation,
     make_feature,
@@ -38,24 +41,6 @@ from tests.helpers.models import (
     make_rule,
     make_variant,
 )
-
-
-def _alg_conn(*configs: dict, extra_sql: list[tuple[str, tuple]] | None = None) -> sqlite3.Connection:
-    conn = sqlite3.connect(':memory:')
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        'CREATE TABLE interpretation_algorithm '
-        '(id INTEGER PRIMARY KEY AUTOINCREMENT, algorithm_name TEXT, config_json TEXT)'
-    )
-    for cfg in configs:
-        conn.execute(
-            'INSERT INTO interpretation_algorithm (algorithm_name, config_json) VALUES (?, ?)',
-            (cfg.get('name', 'drug_interpretation'), json.dumps(cfg)),
-        )
-    for stmt, params in extra_sql or []:
-        conn.execute(stmt, params)
-    conn.commit()
-    return conn
 
 
 def _make_result(*, is_fasta_mode: bool = False) -> ProfilingResult:
@@ -684,9 +669,46 @@ class TestCombinedStatesAndFreqLabels:
         )
         res = make_profiling_result(project_name='T', reference_name='ref', reference_length_nt=1000, total_variants=1, variants_in_cds=1, resistance_hits=0, annotations=[ann])
         sim_rows = build_report_context(res, similarity_high=1, similarity_moderate=0, rules=[r_i, r_m])['similarity_entries']['rows']
-        assert len(sim_rows) == 4
+        # Only cross-comparisons (K2I vs K2M, K2M vs K2I); identical AA exchanges are excluded.
+        assert {(r['mutation'], r['rule_change']) for r in sim_rows} == {('K2I', 'K2M'), ('K2M', 'K2I')}
         assert all(r['af_bin'] == 'intermediate' for r in sim_rows)
-        assert {'K2I', 'K2M'} <= {r['mutation'] for r in sim_rows}
+
+    def test_similarity_excludes_combined_codon_sibling_hits_and_keeps_novel_states(self) -> None:
+        # Promoted 3-SNP combined codon (e.g. N300G): only sibling 1 holds rule_matches after deduplication.
+        r_g = make_rule(id=134, feature_name='UL27', drug_name='GCV', drug_id=1, reference_identifier='ref', position=299, reference='N', mutation='G', phenotype='sensitive')
+        siblings = [
+            make_annotation(
+                make_variant(chrom='ref', pos=33757 + i, ref='A', alt='G', allele_freq=1.0, depth=100),
+                feature_name='UL27', codon_pos=299, ref_codon='AAT', alt_codon='GGC', ref_aa='N', alt_aa='G', af_bin='high',
+                is_combined_codon_event=True, combined_member_count=3, single_exchange_aa_freq=1.0,
+                rule_matches=[r_g] if i == 0 else [], rule_effect_aa_freq={134: 1.0} if i == 0 else {}, rule_effect_alt={134: 'G'} if i == 0 else {},
+            )
+            for i in range(3)
+        ]
+        res_promoted = make_profiling_result(project_name='T', reference_name='ref', reference_length_nt=40000, total_variants=3, variants_in_cds=3, resistance_hits=1, annotations=siblings)
+        assert build_potential_effects_rows(res_promoted, rules=[r_g], similarity_high=1, similarity_moderate=0)['rows'] == []
+
+        # Partial-overlap combined codon: sibling 1 holds the K2I DB hit; sibling 2 also carries novel K2N.
+        r_i = make_rule(id=10, feature_name='testf', drug_name='DrugI', drug_id=1, reference_identifier='ref', position=1, reference='K', mutation='I')
+        m1 = make_annotation(
+            make_variant(chrom='ref', pos=4, ref='A', alt='T', allele_freq=0.5, depth=100),
+            feature_name='testf', codon_pos=1, ref_codon='AAG', alt_codon='ATG', ref_aa='K', alt_aa='M', af_bin='intermediate',
+            is_combined_codon_event=True, combined_member_count=2, single_exchange_aa_freq=0.0,
+            combined_states=[CodonState(alt_codon='ATT', alt_aa='I', lower=0.4, upper=0.5, forced_fraction=0.8, accepted=True, member_indices=(0, 1))],
+            rule_matches=[r_i], rule_effect_aa_freq={10: 0.4}, rule_effect_alt={10: 'I'},
+        )
+        m2 = make_annotation(
+            make_variant(chrom='ref', pos=5, ref='G', alt='T', allele_freq=0.9, depth=100),
+            feature_name='testf', codon_pos=1, ref_codon='AAG', alt_codon='AAT', ref_aa='K', alt_aa='N', af_bin='high',
+            is_combined_codon_event=True, combined_member_count=2, single_exchange_aa_freq=0.4,
+            combined_states=[
+                CodonState(alt_codon='ATT', alt_aa='I', lower=0.4, upper=0.5, forced_fraction=0.8, accepted=True, member_indices=(0, 1)),
+                CodonState(alt_codon='AAT', alt_aa='N', lower=0.4, upper=0.5, forced_fraction=0.8, accepted=True, member_indices=(1,)),
+            ],
+        )
+        res_partial = make_profiling_result(project_name='T', reference_name='ref', reference_length_nt=1000, total_variants=2, variants_in_cds=2, resistance_hits=1, annotations=[m1, m2])
+        rows = build_potential_effects_rows(res_partial, rules=[r_i], similarity_high=1, similarity_moderate=0)['rows']
+        assert [(r['mutation'], r['rule_change']) for r in rows] == [('K2N', 'K2I')]
 
     @pytest.mark.parametrize(
         ('freq_method', 'freq', 'expected_tag'),
@@ -1053,3 +1075,121 @@ class TestHtmlRenderingHardeningAndConfig:
     def test_publication_url_fallback_and_encoding(self) -> None:
         assert _publication_url(Publication(id=0, doi='   ', title='', pubmed_id=' 12345 ', raw_input='')) == 'https://pubmed.ncbi.nlm.nih.gov/12345/'
         assert _publication_url(Publication(id=0, doi='10.1000/a b#c', title='', pubmed_id='', raw_input='')) == 'https://doi.org/10.1000/a%20b%23c'
+
+
+class TestDrugKindReportSurfaces:
+    """Resolved singular/plural drug-kind labels across HTML report tabs, narrative, tables, and exports."""
+
+    @staticmethod
+    def _two_antibody_result() -> ProfilingResult:
+        feat = make_feature(name='f', protein='F')
+        ann = make_annotation(
+            make_variant(chrom='ref', pos=3), feature_name='f', codon_pos=2, af_bin='high',
+            rule_matches=[
+                make_rule(id=1, feature_name='f', drug_name='Ab1', reference_identifier='ref', position=2),
+                make_rule(id=2, feature_name='f', drug_name='Ab2', reference_identifier='ref', position=2),
+            ],
+        )
+        return make_profiling_result(
+            project_name='T', organism='RSV', reference_name='ref', reference_length_nt=1000,
+            total_variants=1, variants_in_cds=1, resistance_hits=2, annotations=[ann],
+            feature_matches=[make_match(feat)],
+        )
+
+    @pytest.mark.parametrize(
+        ('drug_rows', 'expected_singular', 'expected_plural'),
+        [
+            ([('acyclovir', 'antiviral'), ('__formula_component__', 'drug')], 'Antiviral', 'Antivirals'),
+            ([('nirsevimab', 'antibody'), ('__formula_component__', 'drug')], 'Antibody', 'Antibodies'),
+            ([('acyclovir', 'antiviral'), ('nirsevimab', 'antibody')], 'Drug', 'Drugs'),
+        ],
+        ids=['antiviral', 'antibody', 'mixed-fallback'],
+    )
+    def test_html_report_renders_resolved_labels_and_keeps_drug_tab_id_stable(
+        self,
+        drug_rows: list[tuple[str, str]],
+        expected_singular: str,
+        expected_plural: str,
+    ) -> None:
+        with closing(_alg_conn(
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+            {'name': 'drug_groups', 'groups': {'ClassA': ['DrugA']}},
+            drug_rows=drug_rows,
+            include_project=True,
+        )) as conn:
+            res = _make_result()
+            ctx = build_report_context(res, project_conn=conn)
+            html = render_html(res, project_conn=conn)
+
+        assert ctx['drug_kind_label'] == expected_singular
+        assert ctx['drug_kind_plural'] == expected_plural
+        assert ctx['tabs'][-1] == {'id': 'drug-information', 'label': f'{expected_singular} Information'}
+
+        assert 'data-tab="drug-information"' in html
+        assert f'{expected_singular} Information' in html
+        assert 'id="tab-drug-information"' in html
+        assert f'<h2 class="summary-tile-title">{expected_singular} Interpretation</h2>' in html
+        assert f'<th>{expected_singular}</th>' in html
+        assert f'<summary>{expected_singular} class</summary>' in html
+        assert f'<summary>{expected_singular}</summary>' in html
+        assert f'{expected_singular} sensitivity data' in html
+        assert f'{expected_plural} assessed as resistant:' in html
+        assert f'for 1 {expected_singular.lower()}.' in html
+
+    def test_html_narrative_plural_uses_resolved_labels(self) -> None:
+        with closing(_alg_conn(
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+            drug_rows=[('ab1', 'antibody'), ('ab2', 'antibody')],
+            include_project=True,
+        )) as conn:
+            html = render_html(self._two_antibody_result(), project_conn=conn)
+        assert 'for 2 antibodies.' in html
+        assert 'Antibodies assessed as resistant:' in html
+
+    def test_html_narrative_no_algorithm_uses_resolved_labels(self) -> None:
+        with closing(_alg_conn(
+            {'name': 'drug_groups', 'groups': {'mAbs': ['Ab1']}},
+            drug_rows=[('ab1', 'antibody')],
+            include_project=True,
+        )) as conn:
+            ctx = build_report_context(self._two_antibody_result(), project_conn=conn)
+        assert 'no final antibody interpretation algorithm is configured.' in ctx['summary']['narrative']
+
+    def test_html_empty_state_uses_resolved_labels(self) -> None:
+        feat = make_feature(name='f', protein='F')
+        empty_res = make_profiling_result(
+            project_name='T', organism='RSV', reference_name='ref', reference_length_nt=1000,
+            total_variants=0, variants_in_cds=0, resistance_hits=0, annotations=[],
+            feature_matches=[make_match(feat)],
+        )
+        with closing(_alg_conn(
+            {'name': 'drug_interpretation', 'method': 'by_phenotype'},
+            drug_rows=[('ab1', 'antibody')],
+            include_project=True,
+        )) as conn:
+            html = render_html(empty_res, project_conn=conn)
+        assert 'no in-scope antibodies were available for interpretation.' in html
+        assert 'No detected antibodies were found for this sample.' in html
+
+    def test_tsv_and_json_export_headers_remain_unchanged_for_antibody_db(self, tmp_path: Path) -> None:
+        res = _make_result()
+        with (
+            closing(_alg_conn(drug_rows=[('druga', 'drug')], include_project=True)) as conn_drug,
+            closing(_alg_conn(drug_rows=[('druga', 'antibody')], include_project=True)) as conn_ab,
+        ):
+            out_drug = export_results(
+                res, tmp_path / 'drug', project_conn=conn_drug,
+                extra_export_formats={'tsv', 'json'}, output_html_path=tmp_path / 'drug' / 's.report.html',
+            )
+            out_ab = export_results(
+                res, tmp_path / 'ab', project_conn=conn_ab,
+                extra_export_formats={'tsv', 'json'}, output_html_path=tmp_path / 'ab' / 's.report.html',
+            )
+
+        assert out_drug['tsv'].read_text().splitlines()[0] == out_ab['tsv'].read_text().splitlines()[0]
+        assert '\tdrug\t' in out_ab['tsv'].read_text().splitlines()[0]
+        payload_drug = json.loads(out_drug['json'].read_text())
+        payload_ab = json.loads(out_ab['json'].read_text())
+        # project_content_hash reflects the distinct drug.kind rows; every other exported field/key is unchanged.
+        assert payload_drug['provenance'].pop('project_content_hash') != payload_ab['provenance'].pop('project_content_hash')
+        assert payload_drug == payload_ab

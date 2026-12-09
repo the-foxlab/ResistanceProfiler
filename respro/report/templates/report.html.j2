@@ -10,6 +10,8 @@
   </style>
 </head>
 <body>
+  {% set drug_label = context.drug_kind_label or 'Drug' %}
+  {% set drug_plural = context.drug_kind_plural or 'Drugs' %}
   <div class="report-container">
     <!-- Header -->
     <header class="report-header">
@@ -45,8 +47,8 @@
       <nav class="report-tabs">
         <div class="report-tabs-list">
           {% for tab in context.tabs %}
-            <button class="tab-button {% if loop.first %}active{% endif %}" data-tab="{{ tab | lower | replace(' ', '-') }}">
-              {{ tab }}
+            <button class="tab-button {% if loop.first %}active{% endif %}" data-tab="{{ tab.id }}">
+              {{ tab.label }}
             </button>
           {% endfor %}
         </div>
@@ -183,8 +185,8 @@
           <div class="summary-tile summary-tile--full">
             <div class="summary-tile-header">
               <img src="{{ context.summary.drug_icon }}" class="summary-tile-icon" alt="" aria-hidden="true">
-              <h2 class="summary-tile-title">Drug Interpretation</h2>
-              <button type="button" class="mutation-download-button summary-drug-download-button" aria-label="Download drug interpretation table" title="Download table">
+              <h2 class="summary-tile-title">{{ drug_label }} Interpretation</h2>
+              <button type="button" class="mutation-download-button summary-drug-download-button" aria-label="Download {{ drug_label | lower }} interpretation table" title="Download table">
                 Download Table
               </button>
             </div>
@@ -192,7 +194,7 @@
               <table class="drug-interp-table">
                 <thead>
                   <tr>
-                    <th>Drug</th>
+                    <th>{{ drug_label }}</th>
                     <th class="drug-table-count">Database Hits</th>
                     {% if context.summary.drug_table.has_phenotypes %}
                       {% for col in context.summary.drug_table.phenotype_columns %}
@@ -348,12 +350,12 @@
             </label>
             {% if context.database_hits.has_drug_class %}
             <details class="mutation-filter-menu" data-filter-group="db-hit-drug-class">
-              <summary>Drug class</summary>
+              <summary>{{ drug_label }} class</summary>
               <div class="mutation-filter-options" data-filter-options="db-hit-drug-class"></div>
             </details>
             {% endif %}
             <details class="mutation-filter-menu" data-filter-group="db-hit-drug">
-              <summary>Drug</summary>
+              <summary>{{ drug_label }}</summary>
               <div class="mutation-filter-options" data-filter-options="db-hit-drug"></div>
             </details>
             <details class="mutation-filter-menu" data-filter-group="db-hit-freq">
@@ -371,12 +373,12 @@
             <table class="db-hit-table">
               <thead>
                 <tr>
-                  {% if context.database_hits.has_drug_class %}<th class="db-hit-drug-class-th">Drug class</th>{% endif %}
-                  <th>Drug</th>
+                  {% if context.database_hits.has_drug_class %}<th class="db-hit-drug-class-th">{{ drug_label }} class</th>{% endif %}
+                  <th>{{ drug_label }}</th>
                   <th>Mutations</th>
                   {% if context.is_multi_species %}<th>Reference</th>{% endif %}
                   <th>
-                    Drug sensitivity data
+                    {{ drug_label }} sensitivity data
                     <span class="db-hit-freq-info">
                       <img class="db-hit-info-icon" src="{{ context.database_hits.info_icon }}" alt="info" width="13" height="13">
                       <div class="db-hit-info-panel">
@@ -501,12 +503,12 @@
             </label>
             {% if context.similarity_entries.has_drug_class %}
             <details class="mutation-filter-menu" data-filter-group="sim-drug-class">
-              <summary>Drug class</summary>
+              <summary>{{ drug_label }} class</summary>
               <div class="mutation-filter-options" data-filter-options="sim-drug-class"></div>
             </details>
             {% endif %}
             <details class="mutation-filter-menu" data-filter-group="sim-drug">
-              <summary>Drug</summary>
+              <summary>{{ drug_label }}</summary>
               <div class="mutation-filter-options" data-filter-options="sim-drug"></div>
             </details>
             <details class="mutation-filter-menu" data-filter-group="sim-freq">
@@ -524,8 +526,8 @@
             <table class="db-hit-table sim-table" id="section-similarity">
               <thead>
                 <tr>
-                  {% if context.similarity_entries.has_drug_class %}<th class="sim-drug-class-th">Drug class</th>{% endif %}
-                  <th>Drug</th>
+                  {% if context.similarity_entries.has_drug_class %}<th class="sim-drug-class-th">{{ drug_label }} class</th>{% endif %}
+                  <th>{{ drug_label }}</th>
                   <th>Mutation</th>
                   <th>Known Rule</th>
                   <th>
@@ -542,7 +544,7 @@
                     </span>
                   </th>
                   <th>
-                    Drug sensitivity data
+                    {{ drug_label }} sensitivity data
                     <span class="db-hit-freq-info">
                       <img class="db-hit-info-icon" src="{{ context.similarity_entries.info_icon }}" alt="info" width="13" height="13">
                       <div class="db-hit-info-panel">
@@ -909,7 +911,7 @@
             {% endfor %}
           </div>
         {% else %}
-          <p class="tab-empty-state">No detected drugs were found for this sample.</p>
+          <p class="tab-empty-state">No detected {{ drug_plural | lower }} were found for this sample.</p>
         {% endif %}
       </div>
     </main>

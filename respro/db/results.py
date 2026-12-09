@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
+from respro import __version__
+from respro.config.cli_settings import CLI_CONFIG, CliConfig
 from respro.db.models import (
     _SINGLE_EXCHANGE_AA_FREQ_UNSET,
     AnnotatedVariant,
@@ -16,11 +20,59 @@ from respro.db.models import (
     FormulaRuleHit,
     ProfilingResult,
     Publication,
+    ReferenceGroup,
     ResistanceRule,
     ResistanceRuleSet,
     ResistanceRuleSetMember,
     VariantCall,
     is_internal_formula_component_drug_name,
+)
+from respro.db.schema import RESULTS_SCHEMA_VERSION
+
+RESULTS_JSON_FORMAT_VERSION = RESULTS_SCHEMA_VERSION
+
+_PROVENANCE_PROJECT_TABLES: tuple[str, ...] = (
+    'reference',
+    'feature',
+    'feature_segment',
+    'drug',
+    'resistance_rule',
+    'resistance_formula_rule',
+    'resistance_formula_rule_member',
+    'interpretation_algorithm',
+)
+
+VARIANT_RESULT_COLUMNS: tuple[str, ...] = (
+    'chrom',
+    'pos',
+    'ref',
+    'alt',
+    'user_chrom',
+    'user_pos',
+    'user_ref',
+    'user_alt',
+    'allele_freq',
+    'depth',
+    'feature_name',
+    'reference_name',
+    'codon_pos',
+    'ref_codon',
+    'alt_codon',
+    'ref_aa',
+    'alt_aa',
+    'consequence',
+    'af_bin',
+    'rule_match',
+    'drug_hits',
+    'is_combined_codon_event',
+    'combined_member_count',
+    'combined_states',
+    'single_exchange_aa_freq',
+    'rule_effect_aa_freq',
+    'rule_effect_alt',
+    'freq_method',
+    'variant_source',
+    'haplotype_links',
 )
 
 
@@ -114,12 +166,57 @@ def deserialize_haplotype_links(blob: object) -> tuple[tuple[int, int, float], .
     return tuple(links)
 
 
+def serialize_variant_result_row(
+    ann: AnnotatedVariant,
+    *,
+    reference_name: str,
+    include_variant_source: bool = True,
+) -> dict[str, Any]:
+    """Serialize one ``AnnotatedVariant`` into the canonical ``variant_result`` row dict."""
+    v = ann.variant
+    row: dict[str, Any] = {
+        'chrom': v.chrom,
+        'pos': v.pos,
+        'ref': v.ref,
+        'alt': v.alt,
+        'user_chrom': v.user_chrom,
+        'user_pos': v.user_pos,
+        'user_ref': v.user_ref,
+        'user_alt': v.user_alt,
+        'allele_freq': v.allele_freq,
+        'depth': v.depth,
+        'feature_name': ann.feature_name,
+        'reference_name': reference_name,
+        'codon_pos': ann.codon_pos,
+        'ref_codon': ann.ref_codon,
+        'alt_codon': ann.alt_codon,
+        'ref_aa': ann.ref_aa,
+        'alt_aa': ann.alt_aa,
+        'consequence': ann.consequence,
+        'af_bin': ann.af_bin,
+        'rule_match': int(ann.is_resistance_hit),
+        'drug_hits': json.dumps(ann.drug_hits_json(), sort_keys=True),
+        'is_combined_codon_event': int(ann.is_combined_codon_event),
+        'combined_member_count': ann.combined_member_count,
+        'combined_states': serialize_combined_states(ann.combined_states),
+        'single_exchange_aa_freq': ann.single_exchange_aa_freq,
+        'rule_effect_aa_freq': json.dumps(ann.rule_effect_aa_freq, sort_keys=True),
+        'rule_effect_alt': json.dumps(ann.rule_effect_alt, sort_keys=True),
+        'freq_method': ann.freq_method,
+        'variant_source': v.source,
+        'haplotype_links': serialize_haplotype_links(v.haplotype_links),
+    }
+    if not include_variant_source:
+        row.pop('variant_source', None)
+    return row
+
+
 def _insert_variant_and_formula_rows(
     results_conn: sqlite3.Connection,
     run_id: int,
     result: ProfilingResult,
 ) -> None:
-    """Insert all 27-column ``variant_result`` rows and ``formula_rule_hit`` rows for *run_id*."""
+    """Insert all canonical ``variant_result`` rows and ``formula_rule_hit`` rows for *run_id*."""
     # Key by chrom (== ReferenceGroup.query_name) so shared feature names across references never collide.
     ref_name_by_chrom = {rg.query_name: rg.reference_name for rg in result.references}
     fallback_ref = result.references[0].reference_name if len(result.references) == 1 else ''
@@ -127,47 +224,16 @@ def _insert_variant_and_formula_rows(
     def _ref_for(chrom: str) -> str:
         return ref_name_by_chrom.get(chrom, fallback_ref)
 
+    col_names = ', '.join(('run_id', *VARIANT_RESULT_COLUMNS))
+    placeholders = ', '.join('?' for _ in range(1 + len(VARIANT_RESULT_COLUMNS)))
+    rows_to_insert = []
+    for ann in result.annotations:
+        serialized = serialize_variant_result_row(ann, reference_name=_ref_for(ann.variant.chrom))
+        rows_to_insert.append((run_id, *(serialized[col] for col in VARIANT_RESULT_COLUMNS)))
+
     results_conn.executemany(
-        'INSERT INTO variant_result '
-        '(run_id, chrom, pos, ref, alt, allele_freq, depth, '
-        'feature_name, reference_name, codon_pos, ref_codon, alt_codon, ref_aa, alt_aa, '
-        'consequence, af_bin, rule_match, drug_hits, '
-        'is_combined_codon_event, combined_member_count, combined_states, '
-        'single_exchange_aa_freq, rule_effect_aa_freq, rule_effect_alt, freq_method, '
-        'variant_source, haplotype_links) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [
-            (
-                run_id,
-                ann.variant.chrom,
-                ann.variant.pos,
-                ann.variant.ref,
-                ann.variant.alt,
-                ann.variant.allele_freq,
-                ann.variant.depth,
-                ann.feature_name,
-                _ref_for(ann.variant.chrom),
-                ann.codon_pos,
-                ann.ref_codon,
-                ann.alt_codon,
-                ann.ref_aa,
-                ann.alt_aa,
-                ann.consequence,
-                ann.af_bin,
-                int(ann.is_resistance_hit),
-                json.dumps(ann.drug_hits_json()),
-                int(ann.is_combined_codon_event),
-                ann.combined_member_count,
-                serialize_combined_states(ann.combined_states),
-                ann.single_exchange_aa_freq,
-                json.dumps(ann.rule_effect_aa_freq),
-                json.dumps(ann.rule_effect_alt),
-                ann.freq_method,
-                ann.variant.source,
-                serialize_haplotype_links(ann.variant.haplotype_links),
-            )
-            for ann in result.annotations
-        ],
+        f'INSERT INTO variant_result ({col_names}) VALUES ({placeholders})',
+        rows_to_insert,
     )
 
     results_conn.executemany(
@@ -176,7 +242,7 @@ def _insert_variant_and_formula_rows(
             (
                 run_id,
                 _ref_for(fh.matched_variants[0].variant.chrom if fh.matched_variants else ''),
-                json.dumps(fh.to_dict()),
+                json.dumps(fh.to_dict(), sort_keys=True),
             )
             for fh in result.formula_hits
         ],
@@ -189,15 +255,53 @@ def replace_run_results(
     result: ProfilingResult,
     project_conn: sqlite3.Connection,
 ) -> None:
-    """Replace variant/formula rows and refresh summary counters for a synced run."""
+    """Replace variant/formula rows and refresh summary counters and project hash for a synced run."""
     with results_conn:
+        row = results_conn.execute(
+            'SELECT provenance_json FROM run WHERE id = ?',
+            (run_id,),
+        ).fetchone()
+        provenance = parse_provenance_json(row['provenance_json']) if row is not None else {}
+        provenance['project_content_hash'] = project_content_hash(project_conn)
+
         results_conn.execute('DELETE FROM variant_result WHERE run_id = ?', (run_id,))
         results_conn.execute('DELETE FROM formula_rule_hit WHERE run_id = ?', (run_id,))
         _insert_variant_and_formula_rows(results_conn, run_id, result)
         results_conn.execute(
-            'UPDATE run SET resistance_hits = ?, formula_hits = ?, project_updated_at = ? WHERE id = ?',
-            (result.resistance_hits, len(result.formula_hits), project_updated_at(project_conn), run_id),
+            'UPDATE run SET resistance_hits = ?, formula_hits = ?, '
+            'project_updated_at = ?, provenance_json = ? WHERE id = ?',
+            (
+                result.resistance_hits,
+                len(result.formula_hits),
+                project_updated_at(project_conn),
+                json.dumps(provenance, sort_keys=True),
+                run_id,
+            ),
         )
+
+
+def resolve_run_provenance(
+    provenance: dict[str, Any] | None,
+    *,
+    result: ProfilingResult,
+    project_conn: sqlite3.Connection | None,
+    cfg: CliConfig = CLI_CONFIG,
+) -> dict[str, Any]:
+    """Return a shallow copy of *provenance* if supplied, else synthesize default run provenance."""
+    if provenance is not None:
+        return dict(provenance)
+    return build_run_provenance(
+        project_conn=project_conn,
+        cfg=cfg,
+        mode='fasta' if result.is_fasta_mode else 'vcf',
+    )
+
+
+def profiled_feature_names(rg: ReferenceGroup) -> list[str]:
+    """Return sorted unique non-empty stripped feature names profiled for *rg*."""
+    return sorted({
+        name for match in rg.feature_matches if (name := (match.feature.name or '').strip())
+    })
 
 
 def save_run(
@@ -205,19 +309,24 @@ def save_run(
     project_db_path: Path,
     project_conn: sqlite3.Connection,
     result: ProfilingResult,
+    *,
+    provenance: dict[str, Any] | None = None,
 ) -> int:
     """Persist one ``ProfilingResult`` and all dependent rows to the results DB; return run id."""
     fingerprint = project_fingerprint(project_conn)
     updated_at = project_updated_at(project_conn)
     ref_name_by_chrom = {rg.query_name: rg.reference_name for rg in result.references}
+    provenance_payload = resolve_run_provenance(
+        provenance, result=result, project_conn=project_conn,
+    )
 
     with results_conn:
         cursor = results_conn.execute(
             'INSERT INTO run '
             '(project_name, project_db_path, project_fingerprint, project_updated_at, reference_name, '
             'sample_name, vcf_path, total_variants, variants_in_cds, '
-            'resistance_hits, formula_hits, status, is_fasta_mode, coverage_assessed) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'resistance_hits, formula_hits, status, is_fasta_mode, coverage_assessed, provenance_json) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (
                 result.project_name,
                 str(project_db_path),
@@ -233,6 +342,7 @@ def save_run(
                 'complete',
                 int(result.is_fasta_mode),
                 int(result.coverage_assessed),
+                json.dumps(provenance_payload, sort_keys=True),
             ),
         )
         assert cursor.lastrowid is not None
@@ -250,18 +360,22 @@ def save_run(
             ],
         )
 
-        profiled_rows: list[tuple[int, str, str]] = []
-        for rg in result.references:
-            seen: set[str] = set()
-            for match in rg.feature_matches:
-                name = (match.feature.name or '').strip()
-                if name and name not in seen:
-                    seen.add(name)
-                    profiled_rows.append((run_id, rg.reference_name, name))
-        if profiled_rows:
+        ref_group_rows: list[tuple[int, int, str, str, str]] = [
+            (
+                run_id,
+                group_order,
+                rg.reference_name,
+                rg.query_name,
+                json.dumps(profiled_feature_names(rg)),
+            )
+            for group_order, rg in enumerate(result.references)
+        ]
+        if ref_group_rows:
             results_conn.executemany(
-                'INSERT INTO profiled_feature (run_id, reference_name, feature_name) VALUES (?, ?, ?)',
-                profiled_rows,
+                'INSERT INTO run_reference_group '
+                '(run_id, group_order, reference_name, query_name, profiled_features_json) '
+                'VALUES (?, ?, ?, ?, ?)',
+                ref_group_rows,
             )
 
     return run_id
@@ -279,6 +393,120 @@ def project_updated_at(project_conn: sqlite3.Connection) -> str:
     """Return the last-updated ISO timestamp of the project database, or ``''``."""
     row = project_conn.execute('SELECT updated_at FROM project LIMIT 1').fetchone()
     return row['updated_at'] or '' if row else ''
+
+
+def project_content_hash(project_conn: sqlite3.Connection) -> str:
+    """Return a deterministic SHA-256 hex digest of the canonical scientific project tables."""
+    hasher = hashlib.sha256()
+    for table in _PROVENANCE_PROJECT_TABLES:
+        cols = sorted(
+            str(row[1]) for row in project_conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+        )
+        if not cols:
+            continue
+        col_sql = ', '.join(f'"{col}"' for col in cols)
+        rows = project_conn.execute(f'SELECT {col_sql} FROM "{table}"').fetchall()
+        serialized_rows = sorted(
+            json.dumps([row[i] for i in range(len(cols))], separators=(',', ':'), ensure_ascii=True)
+            for row in rows
+        )
+        hasher.update(f'{table}:{",".join(cols)}\n'.encode())
+        for line in serialized_rows:
+            hasher.update(line.encode())
+            hasher.update(b'\n')
+    return hasher.hexdigest()
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Return the lowercase SHA-256 hex digest of the file at *path*."""
+    with Path(path).open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def compute_config_digest(
+    cfg: CliConfig,
+    *,
+    mode: str,
+    min_af: float | None = None,
+    min_depth: int | None = None,
+) -> str:
+    """Return a deterministic SHA-256 hex digest of scientific config and CLI cutoffs."""
+    payload = {
+        'mode': mode,
+        'min_af': min_af,
+        'min_depth': min_depth,
+        'matching': asdict(cfg.matching),
+        'similarity': asdict(cfg.similarity),
+        'codon': asdict(cfg.codon),
+        'af_bins': asdict(cfg.af_bins),
+        'af_bins_fasta': asdict(cfg.af_bins_fasta),
+        'alignment': asdict(cfg.alignment),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def build_run_provenance(
+    *,
+    project_conn: sqlite3.Connection | None,
+    cfg: CliConfig = CLI_CONFIG,
+    mode: str = 'vcf',
+    input_files: dict[str, Path | tuple[str, Path] | None] | None = None,
+    min_af: float | None = None,
+    min_depth: int | None = None,
+) -> dict[str, Any]:
+    """Build the compact deterministic provenance object stored on a run and JSON export."""
+    inputs: dict[str, dict[str, str]] = {}
+    for role, spec in sorted((input_files or {}).items()):
+        if spec is None:
+            continue
+        if isinstance(spec, tuple):
+            display_name, file_path = spec
+            filename = Path(display_name).name
+        else:
+            file_path = Path(spec)
+            filename = file_path.name
+        inputs[role] = {
+            'filename': filename,
+            'sha256': compute_file_sha256(file_path),
+        }
+    return {
+        'respro_version': __version__,
+        'project_content_hash': project_content_hash(project_conn) if project_conn is not None else '',
+        'config_digest': compute_config_digest(cfg, mode=mode, min_af=min_af, min_depth=min_depth),
+        'inputs': inputs,
+    }
+
+
+def parse_provenance_json(blob: object) -> dict[str, Any]:
+    """Parse a persisted ``run.provenance_json`` column value into a validated dict."""
+    if blob is None or blob == '':
+        return {}
+    if isinstance(blob, dict):
+        return _validate_provenance_dict(blob, 'provenance')
+    parsed = _parse_json_field(blob, dict, 'provenance_json')
+    return _validate_provenance_dict(parsed, 'provenance_json')
+
+
+def _validate_provenance_dict(raw: dict[str, Any], context: str) -> dict[str, Any]:
+    for key in ('respro_version', 'project_content_hash', 'config_digest'):
+        val = raw.get(key)
+        if val is not None and not isinstance(val, str):
+            raise ValueError(f'Invalid results JSON: {context}.{key} must be a string')
+    raw_inputs = raw.get('inputs')
+    if raw_inputs is not None:
+        if not isinstance(raw_inputs, dict):
+            raise ValueError(f'Invalid results JSON: {context}.inputs must be an object')
+        for role, entry in raw_inputs.items():
+            if not isinstance(role, str) or not isinstance(entry, dict):
+                raise ValueError(f'Invalid results JSON: {context}.inputs[{role!r}] must be an object')
+            for subkey in ('filename', 'sha256'):
+                subval = entry.get(subkey)
+                if subval is not None and not isinstance(subval, str):
+                    raise ValueError(
+                        f'Invalid results JSON: {context}.inputs[{role!r}].{subkey} must be a string'
+                    )
+    return dict(raw)
 
 
 def load_existing_run_project_fingerprint(results_conn: sqlite3.Connection) -> str | None:
@@ -321,7 +549,7 @@ def delete_run(results_conn: sqlite3.Connection, run_identifier: str | int) -> d
             'coverage_gap',
             'formula_rule_hit',
             'sample_classification',
-            'profiled_feature',
+            'run_reference_group',
         ):
             results_conn.execute(f'DELETE FROM {table} WHERE run_id = ?', (run_id,))
         results_conn.execute('DELETE FROM run WHERE id = ?', (run_id,))
@@ -367,16 +595,31 @@ def load_formula_rule_hits(results_conn: sqlite3.Connection, run_id: int) -> lis
     return [dict(row) for row in rows]
 
 
-def load_profiled_features(results_conn: sqlite3.Connection, run_id: int) -> dict[str, list[str]]:
-    """Load persisted profiled feature names for *run_id*, grouped by ``reference_name``."""
+def load_run_reference_groups(results_conn: sqlite3.Connection, run_id: int) -> list[dict[str, Any]]:
+    """Load persisted reference groups for *run_id* in JSON-compatible ``references`` shape."""
     rows = results_conn.execute(
-        'SELECT reference_name, feature_name FROM profiled_feature WHERE run_id = ? ORDER BY id',
+        'SELECT reference_name, query_name, profiled_features_json '
+        'FROM run_reference_group WHERE run_id = ? ORDER BY group_order, id',
         (run_id,),
     ).fetchall()
-    by_ref: dict[str, list[str]] = {}
-    for row in rows:
-        by_ref.setdefault(row['reference_name'] or '', []).append(row['feature_name'])
-    return by_ref
+    groups: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows, start=1):
+        raw_features = _parse_json_field(
+            row['profiled_features_json'] or '[]',
+            list,
+            f'run_reference_group[{idx}].profiled_features_json',
+        )
+        if any(not isinstance(f, str) for f in raw_features):
+            raise ValueError(
+                f'Invalid results JSON: run_reference_group[{idx}].profiled_features_json '
+                'must be an array of strings'
+            )
+        groups.append({
+            'reference_name': row['reference_name'] or '',
+            'query_name': row['query_name'] or '',
+            'profiled_feature_names': list(raw_features),
+        })
+    return groups
 
 
 def reconstruct_annotations(variant_rows: list[dict]) -> list[AnnotatedVariant]:
@@ -393,6 +636,11 @@ def reconstruct_annotations(variant_rows: list[dict]) -> list[AnnotatedVariant]:
         pos = _require_int_field(row, 'pos', ctx)
         allele_freq = _optional_float(row.get('allele_freq'), 0.0, f'{ctx}.allele_freq')
         depth = _optional_int(row.get('depth'), 0, f'{ctx}.depth')
+        user_chrom = _optional_str(row.get('user_chrom'), '', f'{ctx}.user_chrom')
+        user_pos = _optional_int(row.get('user_pos'), 0, f'{ctx}.user_pos')
+        user_ref = _optional_str(row.get('user_ref'), '', f'{ctx}.user_ref')
+        user_alt = _optional_str(row.get('user_alt'), '', f'{ctx}.user_alt')
+        variant_source = _optional_str(row.get('variant_source'), '', f'{ctx}.variant_source')
         variant = VariantCall(
             chrom=chrom,
             pos=pos,
@@ -400,7 +648,11 @@ def reconstruct_annotations(variant_rows: list[dict]) -> list[AnnotatedVariant]:
             alt=alt,
             allele_freq=allele_freq,
             depth=depth,
-            source=str(row.get('variant_source') or ''),
+            user_chrom=user_chrom,
+            user_pos=user_pos,
+            user_ref=user_ref,
+            user_alt=user_alt,
+            source=variant_source,
             haplotype_links=deserialize_haplotype_links(row.get('haplotype_links')),
         )
         feature_name = str(row.get('feature_name') or '')
@@ -503,7 +755,7 @@ def _rule_from_hit(hit: dict, feature_name: str, context: str = 'drug_hits') -> 
         drug_id=0,
         external_id=str(hit.get('external_id') or ''),
         reference_identifier=str(hit.get('reference_identifier') or ''),
-        position=0,
+        position=_optional_int(hit.get('position'), 0, f'{context}.position'),
         reference=str(hit.get('reference') or ''),
         mutation=str(hit.get('mutation') or ''),
         phenotype=str(hit.get('phenotype') or ''),
@@ -512,6 +764,7 @@ def _rule_from_hit(hit: dict, feature_name: str, context: str = 'drug_hits') -> 
         fold_ic50=str(hit.get('fold_ic50') or ''),
         score=str(hit.get('score') or ''),
         source=str(hit.get('source') or ''),
+        comment=str(hit.get('comment') or ''),
         publications=_publications_from_payload(hit.get('publications', []), f'{context}.publications'),
         pubchem_url=str(hit.get('pubchem_url') or ''),
         is_internal_formula_component=is_internal_formula_component_drug_name(drug_name),
@@ -530,7 +783,7 @@ def _rule_set_from_formula_hit(payload: dict, context: str = 'hit_json') -> Resi
             rule_set_id=0,
             feature_name=str(m.get('feature') or ''),
             feature_id=0,
-            reference_identifier='',
+            reference_identifier=str(m.get('reference_identifier') or ''),
             position=max(0, _optional_int(m.get('position'), 1, f'{context}.members[{idx}].position') - 1),
             reference=str(m.get('reference') or ''),
             mutation=str(m.get('mutation') or ''),
@@ -550,6 +803,7 @@ def _rule_set_from_formula_hit(payload: dict, context: str = 'hit_json') -> Resi
         source=str(payload.get('source') or ''),
         group_name=str(payload.get('rule_group') or ''),
         pubchem_url=str(payload.get('pubchem_url') or ''),
+        comment=str(payload.get('comment') or ''),
         logic_expression=str(payload.get('logic_expression') or ''),
         publications=_publications_from_payload(payload.get('publications', []), f'{context}.publications'),
         members=members,
@@ -564,27 +818,36 @@ def _match_formula_variants(
     """Pair persisted formula-variant summaries back to reconstructed ``AnnotatedVariant`` rows."""
     if not isinstance(variant_payloads, list) or any(not isinstance(item, dict) for item in variant_payloads):
         raise ValueError(f'Invalid results JSON: {context} must be an array of objects')
+    by_chrom_exact: dict[tuple, AnnotatedVariant] = {}
+    by_chrom_weak: dict[tuple, AnnotatedVariant] = {}
     by_exact: dict[tuple, AnnotatedVariant] = {}
     by_weak: dict[tuple, AnnotatedVariant] = {}
     for ann in annotations:
         weak = (ann.feature_name, ann.codon_pos + 1, ann.ref_aa, ann.alt_aa)
-        by_exact.setdefault((*weak, round(ann.variant.allele_freq, 6)), ann)
+        af_key = round(ann.variant.allele_freq, 6)
+        by_chrom_exact.setdefault((ann.variant.chrom, *weak, af_key), ann)
+        by_chrom_weak.setdefault((ann.variant.chrom, *weak), ann)
+        by_exact.setdefault((*weak, af_key), ann)
         by_weak.setdefault(weak, ann)
 
     matched: list[AnnotatedVariant] = []
     for idx, item in enumerate(variant_payloads, start=1):
         af = _optional_float(item.get('allele_freq'), 0.0, f'{context}[{idx}].allele_freq')
         codon_1based = _optional_int(item.get('codon_pos'), 1, f'{context}[{idx}].codon_pos')
+        chrom = _optional_str(item.get('chrom'), '', f'{context}[{idx}].chrom')
         feature = str(item.get('feature') or '')
         ref_aa = str(item.get('ref_aa') or '')
         alt_aa = str(item.get('alt_aa') or '')
         weak = (feature, codon_1based, ref_aa, alt_aa)
-        found = by_exact.get((*weak, round(af, 6))) or by_weak.get(weak)
+        if chrom:
+            found = by_chrom_exact.get((chrom, *weak, round(af, 6))) or by_chrom_weak.get((chrom, *weak))
+        else:
+            found = by_exact.get((*weak, round(af, 6))) or by_weak.get(weak)
         if found is not None:
             matched.append(found)
             continue
         matched.append(AnnotatedVariant(
-            variant=VariantCall(chrom='', pos=0, ref='', alt='', allele_freq=af, depth=0),
+            variant=VariantCall(chrom=chrom, pos=0, ref='', alt='', allele_freq=af, depth=0),
             feature_name=feature,
             codon_pos=max(0, codon_1based - 1),
             ref_aa=ref_aa,
@@ -647,11 +910,38 @@ def load_classifications(results_conn: sqlite3.Connection, run_id: int) -> list[
     return [dict(row) for row in rows]
 
 
+def _validate_results_json_format_version(payload: dict) -> None:
+    """Enforce exact top-level ``format_version == RESULTS_JSON_FORMAT_VERSION``."""
+    if 'format_version' not in payload or payload['format_version'] is None:
+        raise ValueError(
+            f"Invalid results JSON: missing 'format_version' (expected {RESULTS_JSON_FORMAT_VERSION})."
+        )
+    version = payload['format_version']
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise ValueError(
+            f"Invalid results JSON: malformed 'format_version' {version!r} "
+            f'(expected integer {RESULTS_JSON_FORMAT_VERSION}).'
+        )
+    if version < RESULTS_JSON_FORMAT_VERSION:
+        raise ValueError(
+            f'Invalid results JSON: unsupported format_version {version} '
+            f'(older than supported version {RESULTS_JSON_FORMAT_VERSION}). '
+            'Re-export with the current version of ResistanceProfiler.'
+        )
+    if version > RESULTS_JSON_FORMAT_VERSION:
+        raise ValueError(
+            f'Invalid results JSON: unsupported format_version {version} '
+            f'(newer than supported version {RESULTS_JSON_FORMAT_VERSION}). '
+            'Upgrade ResistanceProfiler to read this results JSON.'
+        )
+
+
 def load_run_from_json(
     json_path: Path,
 ) -> tuple[dict, list[dict], list[CoverageGap], list[dict], list[dict]]:
     """Load and validate a stored run payload from a ``*.results.json`` export."""
     payload = _read_json_payload(json_path)
+    _validate_results_json_format_version(payload)
     run_dict = dict(_require_dict(payload, 'run'))
     variant_rows = _require_list_of_dicts(payload, 'variant_result')
     coverage_rows = _require_list_of_dicts(payload, 'coverage_gap')
@@ -688,6 +978,12 @@ def load_run_from_json(
                 f'Invalid results JSON: references[{idx}].profiled_feature_names must be an array of strings'
             )
     run_dict['references'] = references
+
+    if 'provenance' in payload and payload['provenance'] is not None:
+        raw_prov = _require_dict(payload, 'provenance')
+        run_dict['provenance'] = _validate_provenance_dict(raw_prov, 'provenance')
+    else:
+        run_dict['provenance'] = {}
 
     coverage_gaps: list[CoverageGap] = []
     for idx, row in enumerate(coverage_rows, start=1):
@@ -798,6 +1094,14 @@ def _require_finite_float(val: object, context: str) -> float:
 
 def _require_int_field(row: dict, key: str, context: str) -> int:
     return _require_int_value(row.get(key), f'{context}.{key}')
+
+
+def _optional_str(val: object, default: str, context: str) -> str:
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise ValueError(f'Invalid results JSON: {context} must be a string')
+    return val
 
 
 def _optional_int(val: object, default: int, context: str) -> int:

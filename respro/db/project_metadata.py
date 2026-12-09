@@ -19,6 +19,7 @@ _ALLOWED_METADATA_KEYS = {
     'maintainer_update': 'metadata_maintainer_update',
     'license': 'metadata_license',
     'tsv_checksum': 'metadata_tsv_checksum',
+    'tags': 'metadata_tags',
 }
 _ALLOWED_PROJECT_COLUMNS = frozenset(_ALLOWED_METADATA_KEYS.values()) | {'metadata_publication_doi'}
 
@@ -36,6 +37,8 @@ _CANONICAL_KEY_ALIASES = {
     'license': 'license',
     'tsv_checksum': 'tsv_checksum',
     'tsv checksum': 'tsv_checksum',
+    'tags': 'tags',
+    'tag': 'tags',
     'interpretation_algorithms': 'interpretation_algorithms',
 }
 
@@ -105,6 +108,15 @@ def store_project_metadata(
     )
 
 
+def parse_metadata_tags(raw: object) -> list[str]:
+    """Parse stored semicolon-delimited string or list of strings into non-empty trimmed tags."""
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [s for item in raw if (s := str(item).strip())]
+    return [part.strip() for part in str(raw).split(';') if part.strip()]
+
+
 def _canonical_metadata_key(raw_key: str) -> str | None:
     return _CANONICAL_KEY_ALIASES.get(raw_key.strip().lower().replace('-', '_'))
 
@@ -118,6 +130,14 @@ def _normalize_metadata_value(key: str, value: object) -> str:
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             return '; '.join(item.strip() for item in value if item.strip())
         raise ValueError('Invalid metadata value for maintainers: expected string or array of strings.')
+    if key == 'tags':
+        if isinstance(value, str):
+            return '; '.join(parse_metadata_tags(value))
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            if any(';' in item for item in value):
+                raise ValueError('Invalid metadata value for tags: list items must not contain ";".')
+            return '; '.join(parse_metadata_tags(value))
+        raise ValueError('Invalid metadata value for tags: expected string or array of strings.')
     if key == 'publication_pmid':
         pmid = str(value).strip()
         if pmid and not pmid.isdigit():

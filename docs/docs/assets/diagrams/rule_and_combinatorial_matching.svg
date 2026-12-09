@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="650" viewBox="0 0 1120 650">
+  <rect x="0" y="0" width="1120" height="650" fill="#ffffff"/>
+  <text x="32.0" y="36.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">Comparison to Atomic &amp; Combinatorial Resistance Rules</text>
+  <text x="32.0" y="55.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#475569">Matching amino-acid consequences against indexed atomic rules, evaluating Fréchet-gated boolean formulas, and scoring drug phenotypes</text>
+  <line x1="32.0" y1="66.0" x2="1088.0" y2="66.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="32.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">A</text>
+  <text x="52.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Atomic Rule Matching (match_rules)</text>
+  <rect x="32.0" y="108.0" width="330.0" height="128.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <text x="43.0" y="127.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#164e52">1. Eligible AA Effect Candidates</text>
+  <text x="43.0" y="144.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">For each AnnotatedVariant:</text>
+  <text x="43.0" y="159.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• Single exchange: alt_aa if not synonymous</text>
+  <text x="43.0" y="174.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">  and single_exchange_aa_freq &gt; 0.0</text>
+  <text x="43.0" y="189.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• Combined codon states: accepted states</text>
+  <text x="43.0" y="204.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">  with lower &gt; 0.0 (take precedence)</text>
+  <text x="43.0" y="219.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#334155">• Impossible solo chimeras (0.0) excluded</text>
+  <line x1="197.0" y1="236.0" x2="197.0" y2="254.8" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="197.0,260.0 193.9,253.2 200.1,253.2" fill="#334155"/>
+  <rect x="32.0" y="260.0" width="330.0" height="212.0" rx="5.0" fill="#ffffff" stroke="#334155" stroke-width="1.2"/>
+  <text x="43.0" y="279.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">2. Indexed Rule Lookup  (feature, codon_pos)</text>
+  <rect x="44.0" y="294.0" width="96.0" height="22.0" rx="3.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="92.0" y="308.2" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#0f172a">Substitution</text>
+  <text x="148.0" y="309.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.4" font-weight="normal" fill="#1e293b">ann_alt == rule.mutation</text>
+  <text x="350.0" y="309.0" text-anchor="end" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.2" font-weight="bold" fill="#1e3a5f">H275Y</text>
+  <rect x="44.0" y="327.0" width="96.0" height="22.0" rx="3.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="92.0" y="341.2" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#0f172a">Stop / FS</text>
+  <text x="148.0" y="342.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.4" font-weight="normal" fill="#1e293b">*, fsX / KfsX tokens</text>
+  <text x="350.0" y="342.0" text-anchor="end" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.2" font-weight="bold" fill="#1e3a5f">Q136* / fsX</text>
+  <rect x="44.0" y="360.0" width="96.0" height="22.0" rx="3.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="92.0" y="374.2" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#0f172a">Specific indel</text>
+  <text x="148.0" y="375.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.4" font-weight="normal" fill="#1e293b">payload match (warn anchor)</text>
+  <text x="350.0" y="375.0" text-anchor="end" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.2" font-weight="bold" fill="#1e3a5f">F50FGG</text>
+  <rect x="44.0" y="393.0" width="96.0" height="22.0" rx="3.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="92.0" y="407.2" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#0f172a">Wildcard ins</text>
+  <text x="148.0" y="408.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.4" font-weight="normal" fill="#1e293b">INS_any (suppressed if spec.)</text>
+  <text x="350.0" y="408.0" text-anchor="end" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.2" font-weight="bold" fill="#1e3a5f">INS_any</text>
+  <rect x="44.0" y="426.0" width="96.0" height="22.0" rx="3.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="92.0" y="440.2" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#0f172a">Co-codon dedup</text>
+  <text x="148.0" y="441.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.4" font-weight="normal" fill="#1e293b">keep highest AA freq / rule</text>
+  <text x="350.0" y="441.0" text-anchor="end" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.2" font-weight="bold" fill="#1e3a5f">max(lower)</text>
+  <line x1="197.0" y1="472.0" x2="197.0" y2="490.8" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="197.0,496.0 193.9,489.2 200.1,489.2" fill="#334155"/>
+  <rect x="32.0" y="496.0" width="330.0" height="122.0" rx="5.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="43.0" y="515.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#1e3a5f">3. Matched Atomic Rules  (external_id → AA freq)</text>
+  <text x="43.0" y="532.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">R1  (NA: E119V)   →  aa_freq = 0.85</text>
+  <text x="43.0" y="547.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">R2  (NA: H275Y)   →  aa_freq = 0.80</text>
+  <text x="43.0" y="563.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">R3  (NA: I223R)   →  aa_freq = 0.45</text>
+  <text x="43.0" y="578.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155"></text>
+  <text x="43.0" y="594.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">Best frequency per external_id feeds formulas.</text>
+  <polyline points="362.0,540.0 394.0,540.0 394.0,396.0 426.8,396.0" fill="none" stroke="#4a6b9c" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="432.0,396.0 425.2,399.1 425.2,392.9" fill="#4a6b9c"/>
+  <text x="418.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">B</text>
+  <text x="438.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Combinatorial Boolean Formula Rules (match_formula_rules + formula.py)</text>
+  <rect x="418.0" y="108.0" width="670.0" height="50.0" rx="5.0" fill="#f5f1fa" stroke="#7c3aed" stroke-width="1.2"/>
+  <text x="432.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="bold" fill="#4c1d95">Example Formula Rule (ResistanceRuleSet):</text>
+  <text x="720.0" y="129.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12.5" font-weight="bold" fill="#0f172a">(R1 AND R2)  OR  (R2 AND R3)</text>
+  <text x="432.0" y="148.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#475569">Operator precedence (highest → lowest):   NOT  &gt;  AND  &gt;  XOR  &gt;  OR    |    AND &amp; multi-branch XOR are Fréchet-gated (μ = 2/3)</text>
+  <rect x="667.0" y="180.0" width="172.0" height="36.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.4"/>
+  <text x="753.0" y="196.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" fill="#14532d">OR  →  ACCEPT</text>
+  <text x="753.0" y="210.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.0" font-weight="normal" fill="#14532d">pick highest L (lexical tie)</text>
+  <rect x="460.0" y="262.0" width="244.0" height="58.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.4"/>
+  <text x="582.0" y="280.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#14532d">AND  (R1, R2)  →  PASS</text>
+  <text x="582.0" y="297.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#1e293b">L = max(0, 0.85+0.80−1) = 0.65,  U = 0.80</text>
+  <text x="582.0" y="312.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.6" font-weight="bold" fill="#14532d">F = L / U = 0.8125  ≥  2/3</text>
+  <rect x="802.0" y="262.0" width="244.0" height="58.0" rx="5.0" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.4"/>
+  <text x="924.0" y="280.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#991b1b">AND  (R2, R3)  →  FAIL</text>
+  <text x="924.0" y="297.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#1e293b">L = max(0, 0.80+0.45−1) = 0.25,  U = 0.45</text>
+  <text x="924.0" y="312.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.6" font-weight="bold" fill="#991b1b">F = L / U = 0.5556  &lt;  2/3</text>
+  <line x1="622.0" y1="262.0" x2="724.2" y2="218.1" stroke="#1e8449" stroke-width="1.5"/>
+  <polygon points="729.0,216.0 723.9,221.5 721.5,215.9" fill="#1e8449"/>
+  <line x1="884.0" y1="262.0" x2="781.8" y2="218.1" stroke="#c0392b" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <polygon points="777.0,216.0 784.5,215.9 782.1,221.5" fill="#c0392b"/>
+  <rect x="432.0" y="378.0" width="132.0" height="42.0" rx="4.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="498.0" y="395.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#1e3a5f">ATOM R1</text>
+  <text x="498.0" y="411.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="normal" fill="#1e293b">0.85 (&gt; ε)</text>
+  <line x1="498.0" y1="378.0" x2="534.5" y2="323.8" stroke="#4a6b9c" stroke-width="1.2"/>
+  <polygon points="537.0,320.0 535.9,326.4 531.5,323.4" fill="#4a6b9c"/>
+  <rect x="592.0" y="378.0" width="132.0" height="42.0" rx="4.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="658.0" y="395.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#1e3a5f">ATOM R2</text>
+  <text x="658.0" y="411.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="normal" fill="#1e293b">0.80 (&gt; ε)</text>
+  <line x1="658.0" y1="378.0" x2="629.1" y2="324.0" stroke="#4a6b9c" stroke-width="1.2"/>
+  <polygon points="627.0,320.0 632.1,324.0 627.5,326.5" fill="#4a6b9c"/>
+  <rect x="778.0" y="378.0" width="132.0" height="42.0" rx="4.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="844.0" y="395.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#1e3a5f">ATOM R2</text>
+  <text x="844.0" y="411.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="normal" fill="#1e293b">0.80 (&gt; ε)</text>
+  <line x1="844.0" y1="378.0" x2="876.6" y2="323.9" stroke="#4a6b9c" stroke-width="1.2"/>
+  <polygon points="879.0,320.0 878.2,326.5 873.7,323.7" fill="#4a6b9c"/>
+  <rect x="938.0" y="378.0" width="132.0" height="42.0" rx="4.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="1004.0" y="395.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#92400e">ATOM R3</text>
+  <text x="1004.0" y="411.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="normal" fill="#1e293b">0.45 (&gt; ε)</text>
+  <line x1="1004.0" y1="378.0" x2="971.4" y2="323.9" stroke="#d97706" stroke-width="1.2"/>
+  <polygon points="969.0,320.0 974.3,323.7 969.8,326.5" fill="#d97706"/>
+  <rect x="418.0" y="456.0" width="326.0" height="162.0" rx="5.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="429.0" y="475.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#0f172a">Formula Evaluation Guarantees</text>
+  <text x="429.0" y="492.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Same-formula members checked via</text>
+  <text x="429.0" y="507.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  frechet_and_bound(q_values, μ = 2/3).</text>
+  <text x="429.0" y="522.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Pure-OR single-member hits suppressed</text>
+  <text x="429.0" y="537.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  if the atomic rule already fired for the</text>
+  <text x="429.0" y="552.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  same drug (avoids duplicate reporting).</text>
+  <text x="429.0" y="567.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Internal formula components never emit</text>
+  <text x="429.0" y="582.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  standalone hits outside their formula.</text>
+  <text x="429.0" y="597.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Emits FormulaRuleHit with L &amp; F.</text>
+  <line x1="744.0" y1="536.0" x2="768.8" y2="536.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="774.0,536.0 767.2,539.1 767.2,532.9" fill="#334155"/>
+  <rect x="774.0" y="456.0" width="314.0" height="162.0" rx="5.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="774.0" y="456.0" width="314.0" height="24.0" rx="5.0" fill="#fdeac6" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="774.6" y="474.0" width="312.8" height="6.0" rx="0.0" fill="#fdeac6" stroke="none"/>
+  <line x1="774.0" y1="480.0" x2="1088.0" y2="480.0" stroke="#d97706" stroke-width="1.0"/>
+  <text x="784.0" y="472.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#92400e">Drug-Level Interpretation (algorithms.py)</text>
+  <text x="785.0" y="496.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">Aggregates atomic hits + FormulaRuleHits</text>
+  <text x="785.0" y="511.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">per drug using configured algorithm(s):</text>
+  <text x="785.0" y="526.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• by_phenotype  (direct label ranks 1–5)</text>
+  <text x="785.0" y="541.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• by_score      (cumulative rule weights)</text>
+  <text x="785.0" y="556.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• by_ic50 / by_fold_ic50  (thresholds)</text>
+  <text x="785.0" y="571.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• effect_as_resistant (e.g. frameshift)</text>
+  <text x="785.0" y="586.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155"></text>
+  <text x="785.0" y="601.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">Cross-method rule: strongest rank wins.</text>
+</svg>

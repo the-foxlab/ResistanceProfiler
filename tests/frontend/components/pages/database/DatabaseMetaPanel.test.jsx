@@ -76,3 +76,62 @@ describe('DatabaseMetaPanel link and contact sanitization', () => {
     }
   });
 });
+
+describe('DatabaseMetaPanel tags', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders tag chips beside the schema version chip in the name row', () => {
+    const { container } = render(
+      <DatabaseMetaPanel
+        selectedDatabase={{
+          id: 'db1',
+          display_name: 'Test DB',
+          schema_version: '5',
+          metadata: { tags: ['HIV', 'clinical'] },
+        }}
+      />,
+    );
+
+    const nameRow = container.querySelector('.database-meta-name-row');
+    expect(nameRow).not.toBeNull();
+    const chips = nameRow.querySelectorAll('.database-meta-chip');
+    expect(Array.from(chips, (el) => el.textContent)).toEqual(['v5', 'HIV', 'clinical']);
+    expect(nameRow.querySelectorAll('.database-meta-tag')).toHaveLength(2);
+  });
+
+  it.each([
+    ['empty array', { tags: [] }],
+    ['omitted', {}],
+  ])('renders no tag chip markup when tags are %s', (_label, metadata) => {
+    const { container } = render(
+      <DatabaseMetaPanel
+        selectedDatabase={{
+          id: 'db1',
+          display_name: 'Test DB',
+          schema_version: '5',
+          metadata,
+        }}
+      />,
+    );
+
+    const nameRow = container.querySelector('.database-meta-name-row');
+    expect(Array.from(nameRow.querySelectorAll('.database-meta-chip'), (el) => el.textContent)).toEqual(['v5']);
+    expect(nameRow.querySelector('.database-meta-tag')).toBeNull();
+  });
+
+  it('renders tag chips even when display_name, schema_version, and description are absent', () => {
+    const { container } = render(
+      <DatabaseMetaPanel
+        selectedDatabase={{
+          id: 'db1',
+          metadata: { tags: ['HIV'] },
+        }}
+      />,
+    );
+
+    const tags = container.querySelectorAll('.database-meta-tag');
+    expect(Array.from(tags, (el) => el.textContent)).toEqual(['HIV']);
+  });
+});

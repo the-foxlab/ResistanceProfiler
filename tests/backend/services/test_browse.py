@@ -192,6 +192,7 @@ class TestBrowseService:
         assert item['id'] == '02_curated.db'
         assert item['mutation_count'] == 1
         assert item['has_example'] is True
+        assert item['metadata']['tags'] == []
         assert item['supported_organisms'] == ['HSV-1']
         assert item['algorithms'] == {'effect_as_resistant': {'rules': ['loss']}}
         assert open_calls.count('02_curated.db') == 1
@@ -328,3 +329,40 @@ class TestBrowseService:
         assert catalog['count'] == 1
         assert catalog['items'][0]['mutation_count'] == 1
         assert rules_payload['single_count'] == 1
+
+    def test_list_databases_parses_metadata_tags_as_list(self, tmp_path: Path) -> None:
+        _create_db(tmp_path / 'a_untagged.db', name='Untagged', metadata_tags='')
+        _create_db(tmp_path / 'b_tagged.db', name='Tagged', metadata_tags='HIV; clinical')
+
+        catalog = list_databases(tmp_path)
+        by_id = {item['id']: item for item in catalog['items']}
+        assert by_id['a_untagged.db']['metadata']['tags'] == []
+        assert by_id['b_tagged.db']['metadata']['tags'] == ['HIV', 'clinical']
+
+    def test_list_rules_plot_meta_exposes_resolved_drug_kind_labels(self, tmp_path: Path) -> None:
+        _create_db(
+            tmp_path / 'antibody.db',
+            name='AntibodyDB',
+            references=[{'name': 'RefA', 'accession': 'ACC1'}],
+            rules=[
+                {'ref_name': 'RefA', 'drug': 'Nirsevimab', 'drug_kind': 'antibody', 'position': 1, 'reference': 'K', 'mutation': 'E'},
+                {'ref_name': 'RefA', 'drug': INTERNAL_FORMULA_COMPONENT_DRUG_NAME, 'drug_kind': 'drug', 'position': 2, 'reference': 'M', 'mutation': 'V'},
+            ],
+        )
+        _create_db(
+            tmp_path / 'mixed.db',
+            name='MixedDB',
+            references=[{'name': 'RefA', 'accession': 'ACC1'}],
+            rules=[
+                {'ref_name': 'RefA', 'drug': 'Acyclovir', 'drug_kind': 'antiviral', 'position': 1, 'reference': 'K', 'mutation': 'E'},
+                {'ref_name': 'RefA', 'drug': 'Nirsevimab', 'drug_kind': 'antibody', 'position': 2, 'reference': 'M', 'mutation': 'V'},
+            ],
+        )
+
+        ab_meta = list_rules(tmp_path, 'antibody.db')['plot_meta']
+        assert ab_meta['drug_kind_label'] == 'Antibody'
+        assert ab_meta['drug_kind_plural'] == 'Antibodies'
+
+        mixed_meta = list_rules(tmp_path, 'mixed.db')['plot_meta']
+        assert mixed_meta['drug_kind_label'] == 'Drug'
+        assert mixed_meta['drug_kind_plural'] == 'Drugs'

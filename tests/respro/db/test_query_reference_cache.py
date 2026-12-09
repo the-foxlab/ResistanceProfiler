@@ -64,7 +64,7 @@ class TestMinimalQueryReferenceSchema:
         assert cols == {'id', 'checksum'}
 
     def test_schema_version_is_bumped_for_the_minimal_cache(self) -> None:
-        assert PROJECT_SCHEMA_VERSION == 4
+        assert PROJECT_SCHEMA_VERSION == 5
 
     def test_fresh_db_rejects_writing_name_or_sequence(self, tmp_path: Path) -> None:
         db_path = tmp_path / 'fresh.db'

@@ -4,16 +4,38 @@ Canonical VCF remap/annotation orientation tests (E1-E7).
 
 from __future__ import annotations
 
+import json
 import re
+import uuid
 from pathlib import Path
 
 import pytest
 from Bio import SeqIO
+from typer.testing import CliRunner
 
+from respro.cli.main import app
 from respro.core.annotation import annotate_variants, reverse_complement
+from respro.core.vcf_coverage import (
+    build_bam_cooccurrence_by_chrom as _build_bam_cooccurrence_by_chrom,
+)
+from respro.core.vcf_coverage import (
+    close_bam_cooccurrence_handles as _close_bam_cooccurrence_handles,
+)
 from respro.core.vcf_to_reference.main import map_vcf_to_matches as reconcile_variants_for_matches
 from respro.db.models import FeatureMatch, FeatureRecord, FeatureSegment, VariantCall
-from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ
+from respro.db.results import (
+    compute_file_sha256,
+    load_run,
+    load_run_from_json,
+    load_run_reference_groups,
+    reconstruct_annotations,
+    save_run,
+)
+from respro.db.schema import create_schema, init_results_db, open_results_db
+from respro.io.vcf import parse_vcf
+from respro.report.non_html_exports import write_json
+from tests.conftest import TINY_REF_NAME, TINY_REF_SEQ, make_profiling_result
+from tests.helpers.bam import write_indexed_bam
 from tests.helpers.cli import strip_ansi
 from tests.helpers.sequence_oracle import (
     OracleHaplotype,
@@ -601,9 +623,9 @@ class TestFormulaEpsilonOverride:
         rules_tsv = tmp_path / 'rules.tsv'
         rules_tsv.write_text(
             textwrap.dedent("""\
-                feature\treference_identifier\tposition\treference\tmutation\tphenotype\tmember_id
-                gag\ttiny_ref\t1\tK\tE\tunknown\tmut_a
-                gag\ttiny_ref\t2\tA\tT\tunknown\tmut_b
+                feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id
+                gag\ttiny_ref\t1\tK\tE\t\tunknown\tmut_a
+                gag\ttiny_ref\t2\tA\tT\t\tunknown\tmut_b
                 """),
             encoding='utf-8',
         )
@@ -729,18 +751,6 @@ class TestVcfCliBamCooccurrenceOrientation:
     def test_build_bam_cooccurrence_populates_match_strand_and_annotates_rc_query(
         self, tmp_path: Path,
     ) -> None:
-        import pysam
-
-        from respro.core.vcf_coverage import (
-            build_bam_cooccurrence_by_chrom as _build_bam_cooccurrence_by_chrom,
-        )
-        from respro.core.vcf_coverage import (
-            close_bam_cooccurrence_handles as _close_bam_cooccurrence_handles,
-        )
-        from respro.core.vcf_to_reference.main import (
-            map_vcf_to_matches as reconcile_variants_for_matches,
-        )
-
         internal_coding = 'ATGAAATTTGGGCCC'
         query_seq = reverse_complement_dna(internal_coding)  # codon 1 (AAA) at forward 9..11 (TTT)
         feature = FeatureRecord(
@@ -759,23 +769,9 @@ class TestVcfCliBamCooccurrenceOrientation:
         # CDS pos 4 (codon 1 pos 1) = query pos 10 ('T') -> T>A
         # Spanning reads carry 'AA' at query pos 10..11 (i.e. 'TAA' at 9..11 -> coding 'TTA'/L).
         read_seq = query_seq[:9] + 'TAA' + query_seq[12:]
-        bam_path = tmp_path / 'rc_query.bam'
-        header = {'HD': {'VN': '1.0'}, 'SQ': [{'SN': 'q', 'LN': len(query_seq)}]}
-        with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
-            for i in range(10):
-                seg = pysam.AlignedSegment()
-                seg.query_name = f'r{i}'
-                seg.query_sequence = read_seq
-                seg.flag = 0
-                seg.reference_id = 0
-                seg.reference_start = 0
-                seg.mapping_quality = 60
-                seg.cigar = ((0, len(read_seq)),)
-                seg.query_qualities = pysam.qualitystring_to_array('I' * len(read_seq))
-                seg.next_reference_id = -1
-                seg.template_length = 0
-                bam.write(seg)
-        pysam.index(str(bam_path))
+        bam_path = write_indexed_bam(
+            tmp_path / 'rc_query.bam', [('q', len(query_seq), read_seq)], reads_per_contig=10,
+        )
 
         calls = [
             VariantCall(chrom='q', pos=11, ref='T', alt='A', allele_freq=1.0, depth=10),
@@ -815,19 +811,6 @@ class TestVcfBlockSubstitutionEndToEndV3:
     """V3/V6: parse_vcf -> reconcile_variants_for_matches -> annotate_variants -> JSON/DB round-trip."""
 
     def test_multiallelic_block_sub_vcf_pipeline_and_persistence(self, tmp_path: Path) -> None:
-        import uuid
-
-        from respro.db.results import (
-            load_run,
-            load_run_from_json,
-            reconstruct_annotations,
-            save_run,
-        )
-        from respro.db.schema import create_schema, init_results_db
-        from respro.io.vcf import parse_vcf
-        from respro.report.non_html_exports import write_json
-        from tests.conftest import make_profiling_result
-
         internal = 'ATGAAATTT'
         feature = FeatureRecord(
             id=1, reference_id=1, name='gag', protein='Gag',
@@ -894,3 +877,81 @@ class TestVcfBlockSubstitutionEndToEndV3:
         json_anns = reconstruct_annotations(jrows)
         assert json_anns[0].variant.haplotype_links == anns[0].variant.haplotype_links
         proj_conn.close()
+
+
+class TestVcfCliProvenanceAndMultiContigPersistence:
+    """VCF CLI provenance (with/without BAM) and two-contig single-reference persistence."""
+
+    def test_vcf_cli_records_bam_provenance_and_preserves_two_contigs_for_one_reference(
+        self, project_db: Path, tmp_path: Path,
+    ) -> None:
+        half = len(TINY_REF_SEQ) // 2
+        seq_1, seq_2 = TINY_REF_SEQ[:half], TINY_REF_SEQ[half:]
+        ref_fa = tmp_path / 'two_contigs.fasta'
+        ref_fa.write_text(f'>contig_1\n{seq_1}\n>contig_2\n{seq_2}\n', encoding='utf-8')
+        vcf = tmp_path / 'two_contigs.vcf'
+        vcf.write_text(
+            '##fileformat=VCFv4.2\n'
+            '##INFO=<ID=AF,Number=A,Type=Float,Description="AF">\n'
+            '##INFO=<ID=DP,Number=1,Type=Integer,Description="DP">\n'
+            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+            f'contig_1\t4\t.\t{seq_1[3]}\tG\t100\tPASS\tAF=0.95;DP=500\n'
+            f'contig_2\t4\t.\t{seq_2[3]}\tG\t100\tPASS\tAF=0.90;DP=500\n',
+            encoding='utf-8',
+        )
+
+        bam_path = write_indexed_bam(
+            tmp_path / 'reads.bam',
+            [('contig_1', len(seq_1), seq_1), ('contig_2', len(seq_2), seq_2)],
+            reads_per_contig=15,
+        )
+
+        rdb = tmp_path / 'results.db'
+        out_dir = tmp_path / 'vcf_bam_out'
+        res = CliRunner().invoke(app, [
+            'vcf', '--project', str(project_db), '--vcf', str(vcf), '--ref-fasta', str(ref_fa),
+            '--bam', str(bam_path), '--results-db', str(rdb), '--output', str(out_dir),
+            '--export', 'json', '--min-af', '0.01', '--min-depth', '10',
+        ])
+        assert res.exit_code == 0, res.output
+
+        json_path = list(out_dir.glob('*.results.json'))[0]
+        raw_json = json_path.read_text(encoding='utf-8')
+        assert str(tmp_path) not in raw_json
+        payload = json.loads(raw_json)
+        assert set(payload['provenance']['inputs']) == {'vcf', 'ref_fasta', 'bam'}
+        assert payload['provenance']['inputs']['bam'] == {
+            'filename': bam_path.name,
+            'sha256': compute_file_sha256(bam_path),
+        }
+        assert [(r['reference_name'], r['query_name']) for r in payload['references']] == [
+            ('tiny_ref', 'contig_1'),
+            ('tiny_ref', 'contig_2'),
+        ]
+
+        rconn = open_results_db(rdb)
+        db_run, _ = load_run(rconn, 1)
+        db_groups = load_run_reference_groups(rconn, 1)
+        rconn.close()
+        assert json.loads(db_run['provenance_json']) == payload['provenance']
+        assert [(g['reference_name'], g['query_name']) for g in db_groups] == [
+            ('tiny_ref', 'contig_1'),
+            ('tiny_ref', 'contig_2'),
+        ]
+
+        # Regenerating from DB and JSON both preserve both query_names cleanly.
+        for args, sub in (
+            (['--results-db', str(rdb), '--run-id', '1'], 'regen_db'),
+            (['--json', str(json_path)], 'regen_json'),
+        ):
+            rdir = tmp_path / sub
+            rr = CliRunner().invoke(app, [
+                'regenerate', *args, '--project', str(project_db), '--output', str(rdir), '--export', 'json',
+            ])
+            assert rr.exit_code == 0, rr.output
+            regen_json = list(rdir.glob('*.results.json'))[0]
+            regen_run, _, _, _, _ = load_run_from_json(regen_json)
+            assert [(r['reference_name'], r['query_name']) for r in regen_run['references']] == [
+                ('tiny_ref', 'contig_1'),
+                ('tiny_ref', 'contig_2'),
+            ]

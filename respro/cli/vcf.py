@@ -31,6 +31,7 @@ from respro.core.vcf_coverage import (
     compute_coverage_gaps_from_bam_multi,
 )
 from respro.core.vcf_to_reference.main import REFERENCE_DERIVED, map_vcf_to_references
+from respro.db.results import build_run_provenance
 from respro.db.schema import open_project_db
 from respro.io.reference import read_fasta
 from respro.io.vcf import collect_vcf_chroms, collect_vcf_header_contigs, parse_vcf
@@ -231,16 +232,31 @@ def _profile_vcf_command(
         finally:
             close_bam_cooccurrence_handles(bam_cooccurrence_by_chrom)
 
+        effective_vcf_name = input_display_name or vcf.name
+        provenance = build_run_provenance(
+            project_conn=project_conn,
+            cfg=cfg,
+            mode='vcf',
+            min_af=min_af,
+            min_depth=min_depth,
+            input_files={
+                'vcf': (effective_vcf_name, vcf),
+                'ref_fasta': ref_fasta,
+                'bam': bam,
+            },
+        )
+
         result, outputs = export_and_persist_result(
             result,
             project_conn=project_conn,
-            input_basename=input_display_name or vcf.name,
+            input_basename=effective_vcf_name,
             output_target=output,
             results_conn=results_conn,
             project_path=project,
             log=logger,
             extra_export_formats=export_formats,
             cfg=cfg,
+            provenance=provenance,
         )
         print_completion_panel(console, '✓ Profiling complete', result, outputs)
 

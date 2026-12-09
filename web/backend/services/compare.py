@@ -237,7 +237,20 @@ def _build_feature_display_names(
         return {}
     if not reference_names:
         return {}
-    db_path = Path(project_db_path).expanduser().resolve()
+    raw_value = project_db_path.strip()
+    raw_path = Path(raw_value)
+    if raw_path.is_absolute():
+        db_path = raw_path.resolve()
+    else:
+        # Path-free JSON exports store bare filenames only; reject relative traversal or nested segments.
+        if (
+            '/' in raw_value
+            or '\\' in raw_value
+            or raw_value in ('.', '..')
+            or len(raw_path.parts) != 1
+        ):
+            return {}
+        db_path = (project_databases_dir / raw_path.name).resolve()
     if db_path == project_databases_dir or not is_path_within_allowed_roots(db_path, (project_databases_dir,)):
         return {}
     if db_path.suffix != '.db' or not db_path.is_file():
