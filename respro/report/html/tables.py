@@ -296,13 +296,25 @@ def build_potential_effects_rows(
     names = display_names or {}
     class_map = drug_class_map or {}
     alias_map = drug_alias_map or {}
-    excluded_consequences = {'frameshift', 'stop_gained', 'synonymous'}
     rows: list[dict] = []
     seen: set[tuple[str, str, int, str, str]] = set()
     multi_ref = len(distinct_ref_ids) > 1
+    # Track exact DB-matched AA effects across all annotations (including co-codon siblings).
+    hit_effects: set[tuple[str, str, int, str]] = {
+        (
+            ann.variant.chrom if multi_ref else '',
+            ann.feature_name,
+            ann.codon_pos,
+            ann.rule_effect_alt.get(rule.id, ann.alt_aa),
+        )
+        for ann in result.cds_annotations
+        for rule in ann.non_formula_component_rule_matches
+    }
 
     for ann in result.cds_annotations:
-        if ann.is_resistance_hit or ann.consequence in excluded_consequences:
+        if ann.consequence == 'frameshift':
+            continue
+        if ann.consequence in {'stop_gained', 'synonymous'} and not ann.combined_states:
             continue
         if not ann.feature_name or not ann.alt_aa:
             continue
@@ -319,10 +331,16 @@ def build_potential_effects_rows(
         scope_chrom = ann.variant.chrom if multi_ref else ''
 
         for eff_alt, eff_af in effect_variants:
-            if len(eff_alt) != 1 and not ann_is_indel:
+            if not eff_alt or eff_af <= 0.0:
+                continue
+            if not ann_is_indel and (len(eff_alt) != 1 or eff_alt == ann.ref_aa or eff_alt in ('*', '?')):
+                continue
+            if (scope_chrom, ann.feature_name, ann.codon_pos, eff_alt) in hit_effects:
                 continue
             for rule in candidate_rules:
                 if rule.drug_name == '__formula_component__':
+                    continue
+                if not ann_is_indel and eff_alt == rule.mutation:
                     continue
                 rule_is_indel = (
                     rule.mutation.lower() == 'fsx'
@@ -389,13 +407,13 @@ def build_potential_effects_rows(
     }
 
 
-def _dedup_effect_variants(ann) -> list[tuple[str, float]]:
+def _dedup_effect_variants(ann: AnnotatedVariant) -> list[tuple[str, float]]:
     """Return deduplicated ``(alt_aa, frequency)`` pairs for similarity evaluation."""
-    raw = (
-        [(s.alt_aa, s.lower) for s in ann.combined_states if s.accepted]
-        if ann.combined_states
-        else [(ann.alt_aa, ann.single_exchange_aa_freq)]
-    )
+    raw: list[tuple[str, float]] = [
+        (s.alt_aa, s.lower) for s in ann.combined_states if s.accepted and s.lower > 0.0
+    ]
+    if ann.alt_aa and ann.single_exchange_aa_freq > 0.0:
+        raw.append((ann.alt_aa, ann.single_exchange_aa_freq))
     seen_alts: set[str] = set()
     result: list[tuple[str, float]] = []
     for alt, af in raw:

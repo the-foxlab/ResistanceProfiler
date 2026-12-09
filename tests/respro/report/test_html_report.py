@@ -669,9 +669,46 @@ class TestCombinedStatesAndFreqLabels:
         )
         res = make_profiling_result(project_name='T', reference_name='ref', reference_length_nt=1000, total_variants=1, variants_in_cds=1, resistance_hits=0, annotations=[ann])
         sim_rows = build_report_context(res, similarity_high=1, similarity_moderate=0, rules=[r_i, r_m])['similarity_entries']['rows']
-        assert len(sim_rows) == 4
+        # Only cross-comparisons (K2I vs K2M, K2M vs K2I); identical AA exchanges are excluded.
+        assert {(r['mutation'], r['rule_change']) for r in sim_rows} == {('K2I', 'K2M'), ('K2M', 'K2I')}
         assert all(r['af_bin'] == 'intermediate' for r in sim_rows)
-        assert {'K2I', 'K2M'} <= {r['mutation'] for r in sim_rows}
+
+    def test_similarity_excludes_combined_codon_sibling_hits_and_keeps_novel_states(self) -> None:
+        # Promoted 3-SNP combined codon (e.g. N300G): only sibling 1 holds rule_matches after deduplication.
+        r_g = make_rule(id=134, feature_name='UL27', drug_name='GCV', drug_id=1, reference_identifier='ref', position=299, reference='N', mutation='G', phenotype='sensitive')
+        siblings = [
+            make_annotation(
+                make_variant(chrom='ref', pos=33757 + i, ref='A', alt='G', allele_freq=1.0, depth=100),
+                feature_name='UL27', codon_pos=299, ref_codon='AAT', alt_codon='GGC', ref_aa='N', alt_aa='G', af_bin='high',
+                is_combined_codon_event=True, combined_member_count=3, single_exchange_aa_freq=1.0,
+                rule_matches=[r_g] if i == 0 else [], rule_effect_aa_freq={134: 1.0} if i == 0 else {}, rule_effect_alt={134: 'G'} if i == 0 else {},
+            )
+            for i in range(3)
+        ]
+        res_promoted = make_profiling_result(project_name='T', reference_name='ref', reference_length_nt=40000, total_variants=3, variants_in_cds=3, resistance_hits=1, annotations=siblings)
+        assert build_potential_effects_rows(res_promoted, rules=[r_g], similarity_high=1, similarity_moderate=0)['rows'] == []
+
+        # Partial-overlap combined codon: sibling 1 holds the K2I DB hit; sibling 2 also carries novel K2N.
+        r_i = make_rule(id=10, feature_name='testf', drug_name='DrugI', drug_id=1, reference_identifier='ref', position=1, reference='K', mutation='I')
+        m1 = make_annotation(
+            make_variant(chrom='ref', pos=4, ref='A', alt='T', allele_freq=0.5, depth=100),
+            feature_name='testf', codon_pos=1, ref_codon='AAG', alt_codon='ATG', ref_aa='K', alt_aa='M', af_bin='intermediate',
+            is_combined_codon_event=True, combined_member_count=2, single_exchange_aa_freq=0.0,
+            combined_states=[CodonState(alt_codon='ATT', alt_aa='I', lower=0.4, upper=0.5, forced_fraction=0.8, accepted=True, member_indices=(0, 1))],
+            rule_matches=[r_i], rule_effect_aa_freq={10: 0.4}, rule_effect_alt={10: 'I'},
+        )
+        m2 = make_annotation(
+            make_variant(chrom='ref', pos=5, ref='G', alt='T', allele_freq=0.9, depth=100),
+            feature_name='testf', codon_pos=1, ref_codon='AAG', alt_codon='AAT', ref_aa='K', alt_aa='N', af_bin='high',
+            is_combined_codon_event=True, combined_member_count=2, single_exchange_aa_freq=0.4,
+            combined_states=[
+                CodonState(alt_codon='ATT', alt_aa='I', lower=0.4, upper=0.5, forced_fraction=0.8, accepted=True, member_indices=(0, 1)),
+                CodonState(alt_codon='AAT', alt_aa='N', lower=0.4, upper=0.5, forced_fraction=0.8, accepted=True, member_indices=(1,)),
+            ],
+        )
+        res_partial = make_profiling_result(project_name='T', reference_name='ref', reference_length_nt=1000, total_variants=2, variants_in_cds=2, resistance_hits=1, annotations=[m1, m2])
+        rows = build_potential_effects_rows(res_partial, rules=[r_i], similarity_high=1, similarity_moderate=0)['rows']
+        assert [(r['mutation'], r['rule_change']) for r in rows] == [('K2N', 'K2I')]
 
     @pytest.mark.parametrize(
         ('freq_method', 'freq', 'expected_tag'),
