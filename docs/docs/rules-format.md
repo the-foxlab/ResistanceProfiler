@@ -183,7 +183,7 @@ Insertion rules are normalized to a canonical insertion allele that preserves an
 
 - <span class="respro-pill">INS_any</span> matches only in-frame insertions — frameshifts and deletions are not matched.
 - If a specific insertion rule (e.g. <span class="respro-pill">F50FGG</span>) fires for the same position and drug, <span class="respro-pill">INS_any</span> is suppressed. Specific rules always win over the wildcard.
-- In the database hits report tab, the rule label shown is <span class="respro-pill">INS_any</span>. In the mutations tab, the actual sample allele is shown.
+- In the *Mutations in Database* report tab, the rule label shown is <span class="respro-pill">INS_any</span>. In the *All Mutations* tab, the actual sample allele is shown.
 
 ### Edge-case events
 

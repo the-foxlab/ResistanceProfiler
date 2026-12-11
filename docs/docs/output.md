@@ -107,7 +107,7 @@ See [CLI Reference](cli-reference.md) for all regeneration options.
 A denormalized, tab-separated table of every annotated variant and its matched
 resistance rules. One row is emitted per **(annotated variant × matched rule)**;
 variants with no matching rule still appear with empty rule columns. This mirrors
-the HTML *Database Hits* table but is flat and machine-readable.
+the HTML *Mutations in Database* table but is flat and machine-readable.
 
 Enable it with `--export tsv` (repeatable, combinable with `json`/`pdf`):
 

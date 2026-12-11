@@ -197,7 +197,7 @@ def build_report_context(
         'header': {
             'title': f'Report: {title_source} resistance profile',
             'version': __version__,
-            'badge_label': 'Database hits found' if has_database_hit else 'No database hits found',
+            'badge_label': 'Mutations found in database' if has_database_hit else 'No mutations found in database',
             'badge_icon': 'tick' if has_database_hit else 'x',
             'badge_class': 'is-hit' if has_database_hit else 'is-no-hit',
             'meta_primary': ' · '.join(part for part in primary_parts if part),
@@ -205,7 +205,7 @@ def build_report_context(
         },
         'tabs': [
             {'id': 'summary', 'label': 'Summary'},
-            {'id': 'database-hits', 'label': 'Database Hits'},
+            {'id': 'database-hits', 'label': 'Mutations in Database'},
             *(
                 [{'id': 'similarity-to-database-entries', 'label': 'Similarity to Database Entries'}]
                 if similarity_entries['count']

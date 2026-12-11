@@ -939,6 +939,8 @@ class TestHtmlRenderingHardeningAndConfig:
         html = render_html(r, similarity_high=1, similarity_moderate=0, project_conn=conn)
         for token in (
             '<header class="report-header">', 'id="tab-summary"', 'id="tab-database-hits"',
+            'data-tab="database-hits"', 'Mutations in Database', 'Mutations found in database',
+            '<dt>Mutations in database</dt>',
             'id="tab-all-mutations"', 'class="db-hit-table"', 'class="mutation-table"', 'id="plot-modal"',
             'Sequence Assessment', 'Total mutations', 'Single rule hits', 'Matching entries',
             'db-hit-pill--single', 'createFacetedTable', 'mutation-filter-menu',
@@ -947,6 +949,9 @@ class TestHtmlRenderingHardeningAndConfig:
             'data-lang="fr"', 'data-lang="es"', '>EN<', '>DE<', 'A4G', 'K3E',
         ):
             assert token in html
+        body_markup = html.split('<body>', 1)[1].split('<script>', 1)[0]
+        assert 'Database Hits' not in body_markup
+        assert 'Database hits' not in body_markup
         assert '&lt;style&gt;' not in html and '&amp;#10003;' not in html
         assert 'aln-cell aln-mutation' not in html
 
@@ -963,7 +968,8 @@ class TestHtmlRenderingHardeningAndConfig:
 
         empty = make_profiling_result(project_name='Test', reference_name='ref', reference_length_nt=1000, sample_name='empty', vcf_name='empty.vcf', total_variants=0, variants_in_cds=0, resistance_hits=0, annotations=[])
         html_empty = render_html(empty, similarity_high=1, similarity_moderate=0)
-        assert 'No database hits found for this sample.' in html_empty
+        assert 'No mutations found in database' in html_empty
+        assert 'No mutations found in database for this sample.' in html_empty
         assert 'No similarity matches found for this sample.' in html_empty
 
     def test_indel_and_frameshift_html_formatting(self) -> None:

@@ -90,11 +90,11 @@
                 </div>
               </div><!-- end left panel -->
 
-              <!-- Right panel: Database Hits -->
+              <!-- Right panel: Mutations in Database -->
               <div class="summary-top-panel summary-top-panel--right">
                 <div class="summary-tile-header">
                   <img src="{{ context.summary.db_icon }}" class="summary-tile-icon" alt="" aria-hidden="true">
-                  <h2 class="summary-tile-title">Database Hits</h2>
+                  <h2 class="summary-tile-title">Mutations in Database</h2>
                 </div>
                 <div class="summary-db-stats">
                   <div class="summary-db-stat-row">
@@ -195,7 +195,7 @@
                 <thead>
                   <tr>
                     <th>{{ drug_label }}</th>
-                    <th class="drug-table-count">Database Hits</th>
+                    <th class="drug-table-count">Mutations in Database</th>
                     {% if context.summary.drug_table.has_phenotypes %}
                       {% for col in context.summary.drug_table.phenotype_columns %}
                       <th class="drug-table-count">{{ col.label }}</th>
@@ -337,15 +337,15 @@
       </div>
       <div id="tab-database-hits" class="tab-content">
         {% if context.database_hits.rows %}
-          <div class="mutation-toolbar" role="region" aria-label="Database hits filters">
+          <div class="mutation-toolbar" role="region" aria-label="Mutations in database filters">
             <label class="mutation-search" for="db-hit-search-input">
               <img src="{{ context.database_hits.search_icon }}" alt="" aria-hidden="true">
               <input
                 id="db-hit-search-input"
                 class="mutation-search-input"
                 type="search"
-                placeholder="search hits"
-                aria-label="Search database hits"
+                placeholder="search mutations"
+                aria-label="Search mutations in database"
               >
             </label>
             {% if context.database_hits.has_drug_class %}
@@ -362,10 +362,10 @@
               <summary>Frequency</summary>
               <div class="mutation-filter-options" data-filter-options="db-hit-freq"></div>
             </details>
-            <button type="button" class="mutation-reset-button db-hit-reset-button" aria-label="Reset database hit filters" title="Reset filters">
+            <button type="button" class="mutation-reset-button db-hit-reset-button" aria-label="Reset mutations in database filters" title="Reset filters">
               <img src="{{ context.database_hits.reset_icon }}" alt="" aria-hidden="true">
             </button>
-            <button type="button" class="mutation-download-button db-hit-download-button" aria-label="Download database hits table" title="Download table">
+            <button type="button" class="mutation-download-button db-hit-download-button" aria-label="Download mutations in database table" title="Download table">
               Download Table
             </button>
           </div>
@@ -485,7 +485,7 @@
             </div>
           {% endif %}
         {% else %}
-          <p class="tab-empty-state">No database hits found for this sample.</p>
+          <p class="tab-empty-state">No mutations found in database for this sample.</p>
         {% endif %}
       </div>
       <div id="tab-similarity-to-database-entries" class="tab-content">
@@ -828,7 +828,7 @@
                     <dd>{{ card.observed_variants }}</dd>
                   </div>
                   <div{% if card.database_hits %} class="is-nonzero"{% endif %}>
-                    <dt>Database Hits</dt>
+                    <dt>Mutations in database</dt>
                     <dd>{{ card.database_hits }}</dd>
                   </div>
                 </dl>
