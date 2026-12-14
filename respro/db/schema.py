@@ -9,8 +9,8 @@ from pathlib import Path
 
 from respro.utils.files import require_file
 
-PROJECT_SCHEMA_VERSION = 4
-RESULTS_SCHEMA_VERSION = 1
+PROJECT_SCHEMA_VERSION = 5
+RESULTS_SCHEMA_VERSION = 2
 
 PROJECT_SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS project (
@@ -28,8 +28,9 @@ CREATE TABLE IF NOT EXISTS project (
     metadata_maintainer_update TEXT NOT NULL DEFAULT '',
     metadata_license TEXT NOT NULL DEFAULT '',
     metadata_tsv_checksum TEXT NOT NULL DEFAULT '',
+    metadata_tags TEXT NOT NULL DEFAULT '',
     example_fasta TEXT NOT NULL DEFAULT '',
-    schema_version INTEGER NOT NULL DEFAULT 4
+    schema_version INTEGER NOT NULL DEFAULT 5
 );
 
 CREATE TABLE IF NOT EXISTS reference (
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS drug (
     description TEXT    DEFAULT '',
     structure_url TEXT    DEFAULT '',
     pubchem_lookup_failed INTEGER DEFAULT 0,
+    kind        TEXT    NOT NULL DEFAULT 'drug',
     UNIQUE(project_id, name)
 );
 
@@ -223,6 +225,7 @@ CREATE TABLE IF NOT EXISTS run (
     status          TEXT    NOT NULL DEFAULT 'complete',
     is_fasta_mode   INTEGER NOT NULL DEFAULT 0,
     coverage_assessed INTEGER NOT NULL DEFAULT 0,
+    provenance_json TEXT    NOT NULL DEFAULT '{}',
     created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -233,6 +236,10 @@ CREATE TABLE IF NOT EXISTS variant_result (
     pos         INTEGER NOT NULL,
     ref         TEXT    NOT NULL,
     alt         TEXT    NOT NULL,
+    user_chrom  TEXT    DEFAULT '',
+    user_pos    INTEGER DEFAULT 0,
+    user_ref    TEXT    DEFAULT '',
+    user_alt    TEXT    DEFAULT '',
     allele_freq REAL,
     depth       INTEGER,
     feature_name   TEXT    DEFAULT '',
@@ -296,14 +303,16 @@ CREATE TABLE IF NOT EXISTS sample_classification (
 
 CREATE INDEX IF NOT EXISTS idx_sc_run ON sample_classification(run_id);
 
-CREATE TABLE IF NOT EXISTS profiled_feature (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id          INTEGER NOT NULL REFERENCES run(id),
-    reference_name  TEXT    NOT NULL DEFAULT '',
-    feature_name    TEXT    NOT NULL DEFAULT ''
+CREATE TABLE IF NOT EXISTS run_reference_group (
+    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id                 INTEGER NOT NULL REFERENCES run(id),
+    group_order            INTEGER NOT NULL,
+    reference_name         TEXT    NOT NULL DEFAULT '',
+    query_name             TEXT    NOT NULL DEFAULT '',
+    profiled_features_json TEXT    NOT NULL DEFAULT '[]'
 );
 
-CREATE INDEX IF NOT EXISTS idx_pf_run ON profiled_feature(run_id);
+CREATE INDEX IF NOT EXISTS idx_rrg_run ON run_reference_group(run_id, group_order);
 """
 
 _SQL_IDENTIFIER_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
@@ -405,6 +414,45 @@ def open_project_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _validate_results_schema_version(conn: sqlite3.Connection, db_path: Path) -> None:
+    """Enforce exact ``results_schema_version == RESULTS_SCHEMA_VERSION`` before table/column checks."""
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'results_meta'"
+    ).fetchone()
+    if has_meta is None:
+        raise ValueError(
+            f'Results database schema mismatch for {db_path}: '
+            f'missing results_meta table (expected results_schema_version {RESULTS_SCHEMA_VERSION}).'
+        )
+    row = conn.execute(
+        "SELECT value FROM results_meta WHERE key = 'results_schema_version'"
+    ).fetchone()
+    if row is None or row['value'] is None or str(row['value']).strip() == '':
+        raise ValueError(
+            f'Unsupported results database version for {db_path}: '
+            f'missing results_schema_version metadata (expected {RESULTS_SCHEMA_VERSION}).'
+        )
+    raw = str(row['value']).strip()
+    if not re.fullmatch(r'[+-]?\d+', raw):
+        raise ValueError(
+            f'Unsupported results database version for {db_path}: '
+            f'malformed results_schema_version {row["value"]!r} (expected {RESULTS_SCHEMA_VERSION}).'
+        )
+    version = int(raw)
+    if version < RESULTS_SCHEMA_VERSION:
+        raise ValueError(
+            f'Unsupported results database version {version} for {db_path}: '
+            f'older than supported version {RESULTS_SCHEMA_VERSION}. '
+            f'Re-run profiling to create a version {RESULTS_SCHEMA_VERSION} results database.'
+        )
+    if version > RESULTS_SCHEMA_VERSION:
+        raise ValueError(
+            f'Unsupported results database version {version} for {db_path}: '
+            f'newer than supported version {RESULTS_SCHEMA_VERSION}. '
+            'Upgrade ResistanceProfiler to open this results database.'
+        )
+
+
 def init_results_db(db_path: Path) -> sqlite3.Connection:
     """Create a fresh results database, or open and validate an existing one."""
     if db_path.exists() and not db_path.is_file():
@@ -425,6 +473,7 @@ def init_results_db(db_path: Path) -> sqlite3.Connection:
         return conn
 
     try:
+        _validate_results_schema_version(conn, db_path)
         _validate_schema(conn, db_path, schema_sql=RESULTS_SCHEMA_SQL, label='Results database')
     except Exception:
         conn.close()
@@ -438,6 +487,7 @@ def open_results_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
     _configure_connection(conn)
     try:
+        _validate_results_schema_version(conn, db_path)
         _validate_schema(conn, db_path, schema_sql=RESULTS_SCHEMA_SQL, label='Results database')
     except Exception:
         conn.close()

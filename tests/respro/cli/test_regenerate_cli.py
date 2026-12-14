@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import sqlite3
 import textwrap
 from pathlib import Path
 
+import pytest
 from Bio import SeqIO
 from Bio.Seq import Seq
 from Bio.SeqFeature import CompoundLocation, FeatureLocation, SeqFeature
@@ -30,6 +32,8 @@ from respro.db.results import (
     load_coverage_gaps,
     load_formula_rule_hits,
     load_run,
+    project_content_hash,
+    project_fingerprint,
     reconstruct_annotations,
     reconstruct_formula_rule_hits,
     save_run,
@@ -57,6 +61,26 @@ def _run_profile(
     ])
     assert res.exit_code == 0, res.output
     return out_dir
+
+
+def _regenerate_both(
+    results_db: Path,
+    json_path: Path,
+    project_db: Path,
+    tmp_path: Path,
+    *extra: str,
+    prefix: str = 'regen',
+) -> tuple[Path, Path]:
+    out_db, out_json = tmp_path / f'{prefix}_db', tmp_path / f'{prefix}_json'
+    for source_args, out_dir in (
+        (['--results-db', str(results_db), '--run-id', '1'], out_db),
+        (['--json', str(json_path)], out_json),
+    ):
+        res = runner.invoke(app, [
+            'regenerate', *source_args, '--project', str(project_db), '--output', str(out_dir), *extra,
+        ])
+        assert res.exit_code == 0, res.output
+    return out_db, out_json
 
 
 def _run_fasta_then_regenerate(
@@ -308,10 +332,32 @@ class TestRegenerate:
         for html in (live_html, list(out_db.glob('*.html'))[0].read_text(), list(out_json.glob('*.html'))[0].read_text()):
             assert 'TestDrug' in html and 'OtherDrug' in html and 'Drugs assessed as sensitive:' in html
 
+    def test_regenerate_uses_resolved_drug_kind_labels(
+        self, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
+    ) -> None:
+        pdb = build_project_db(
+            tmp_path / 'ab.db',
+            name='ab-proj',
+            references=[{
+                'name': 'tiny_ref', 'accession': 'tiny_ref', 'length': len(TINY_REF_SEQ),
+                'features': [{'name': 'gag', 'protein': 'Gag', 'start': 0, 'end': 87, 'strand': '+', 'nt_sequence': TINY_REF_SEQ[:87]}],
+            }],
+            rules=[{'drug': 'nirsevimab', 'drug_kind': 'antibody', 'position': 1, 'reference': 'K', 'mutation': 'E', 'phenotype': 'resistant'}],
+            mark_has_rules=True,
+        )
+        rdb = tmp_path / 'results.db'
+        pout = _run_profile(pdb, sample_vcf, sample_ref_fasta, rdb, tmp_path, '--export', 'json')
+        out_db, out_json = _regenerate_both(rdb, list(pout.glob('*.results.json'))[0], pdb, tmp_path, prefix='regen_ab')
+
+        for html in (list(out_db.glob('*.html'))[0].read_text(), list(out_json.glob('*.html'))[0].read_text()):
+            assert 'data-tab="drug-information"' in html
+            assert 'Antibody Information' in html
+            assert '<h2 class="summary-tile-title">Antibody Interpretation</h2>' in html
+
     def test_regenerate_preserves_frechet_formula_frequency_and_bin(self, tmp_path: Path) -> None:
         gb = write_genbank(tmp_path / 'tiny.gb', [{'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ, 'features': [{'feature': 'gag', 'protein': 'Pol', 'start': 1, 'end': 87, 'strand': '+'}]}])
         rt = tmp_path / 'rules.tsv'
-        rt.write_text('feature\treference_identifier\tposition\treference\tmutation\tphenotype\tmember_id\ngag\ttiny_ref\t1\tK\tE\tunknown\tmut_a\ngag\ttiny_ref\t2\tA\tT\tunknown\tmut_b\n')
+        rt.write_text('feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id\ngag\ttiny_ref\t1\tK\tE\t\tunknown\tmut_a\ngag\ttiny_ref\t2\tA\tT\t\tunknown\tmut_b\n')
         ft = tmp_path / 'formula.tsv'
         ft.write_text('group_id\tantiviral\texpression\tphenotype\nformula_1\tComboDrug\tmut_a AND mut_b\tresistant\n')
         pdb = tmp_path / 'proj.db'
@@ -339,9 +385,7 @@ class TestRegenerate:
         live_row = _combo_row(list(pout.glob('*.html'))[0].read_text())
         assert re.search(r'db-hit-af--(\w+)', live_row).group(1) == 'intermediate'
 
-        out_db, out_json = tmp_path / 'regen_db', tmp_path / 'regen_json'
-        assert runner.invoke(app, ['regenerate', '--results-db', str(rdb), '--run-id', '1', '--project', str(pdb), '--output', str(out_db)]).exit_code == 0
-        assert runner.invoke(app, ['regenerate', '--json', str(list(pout.glob('*.results.json'))[0]), '--project', str(pdb), '--output', str(out_json)]).exit_code == 0
+        out_db, out_json = _regenerate_both(rdb, list(pout.glob('*.results.json'))[0], pdb, tmp_path)
         assert _combo_row(list(out_db.glob('*.html'))[0].read_text()) == live_row
         assert _combo_row(list(out_json.glob('*.html'))[0].read_text()) == live_row
 
@@ -388,6 +432,146 @@ class TestRegenerate:
         assert runner.invoke(app, ['regenerate', '--results-db', str(rdb2), '--run-id', '1', '--project', str(sdb), '--output', str(out2)]).exit_code == 0
         html2 = list(out2.glob('*.html'))[0].read_text(encoding='utf-8')
         assert 'split_neg' in html2 and 'split-neg-sample' in html2
+
+    def test_live_vs_regenerated_tsv_and_html_database_hits_preserve_user_coords_and_comments(
+        self, tmp_path: Path,
+    ) -> None:
+        gb = write_genbank(tmp_path / 'tiny.gb', [{
+            'id': 'tiny_ref', 'accession': 'tiny_ref', 'sequence': TINY_REF_SEQ,
+            'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
+        }])
+        rules_tsv = tmp_path / 'rules.tsv'
+        rules_tsv.write_text(textwrap.dedent("""\
+            feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id\tcomment
+            gag\ttiny_ref\t2\tK\tE\tDrugA\tresistant\tmut_a\tSingle rule clinical comment
+            gag\ttiny_ref\t3\tA\tT\tDrugA\tunknown\tmut_b\tMember B note
+        """), encoding='utf-8')
+        formula_tsv = tmp_path / 'formula.tsv'
+        formula_tsv.write_text(textwrap.dedent("""\
+            group_id\tantiviral\texpression\tphenotype\tcomment
+            combo_1\tComboDrug\tmut_a AND mut_b\tresistant\tFormula clinical comment
+        """), encoding='utf-8')
+        pdb = tmp_path / 'proj.db'
+        init_project(
+            db_path=pdb, name='parity-test', genbank_paths=[gb],
+            rules_tsv=rules_tsv, formula_rules_tsv=formula_tsv, additional_info=False,
+        )
+
+        # Prefix supplied reference with 15 bp so user-ref coordinates differ from internal coords.
+        prefix = 'CCCCCCCCCCCCCCC'
+        rfa = tmp_path / 'shifted_ref.fasta'
+        rfa.write_text(f'>user_contig\n{prefix}{TINY_REF_SEQ}\n', encoding='utf-8')
+        vcf = tmp_path / 'shifted.vcf'
+        vcf.write_text(textwrap.dedent(f"""\
+            ##fileformat=VCFv4.2
+            ##INFO=<ID=AF,Number=A,Type=Float,Description="AF">
+            ##INFO=<ID=DP,Number=1,Type=Integer,Description="DP">
+            #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO
+            user_contig\t{len(prefix) + 4}\t.\tA\tG\t100\tPASS\tAF=0.95;DP=500
+            user_contig\t{len(prefix) + 7}\t.\tG\tA\t100\tPASS\tAF=0.90;DP=400
+        """), encoding='utf-8')
+
+        rdb = tmp_path / 'results.db'
+        live_out = _run_profile(pdb, vcf, rfa, rdb, tmp_path, '--export', 'tsv', '--export', 'json', out_name='live')
+        live_tsv = list(live_out.glob('*.results.tsv'))[0].read_text(encoding='utf-8')
+        live_html = list(live_out.glob('*.report.html'))[0].read_text(encoding='utf-8')
+        live_json = list(live_out.glob('*.results.json'))[0]
+
+        assert 'A19G' in live_tsv and 'G22A' in live_tsv
+        assert 'Single rule clinical comment' in live_html
+        assert 'Formula clinical comment' in live_html
+
+        def _db_hit_rows(html: str) -> list[str]:
+            return re.findall(r'<tr[^>]*db-hit-row.*?</tr>', html, re.DOTALL)
+
+        for out_dir in _regenerate_both(rdb, live_json, pdb, tmp_path, '--export', 'tsv'):
+            regen_tsv = list(out_dir.glob('*.results.tsv'))[0].read_text(encoding='utf-8')
+            regen_html = list(out_dir.glob('*.report.html'))[0].read_text(encoding='utf-8')
+            assert regen_tsv == live_tsv
+            assert 'Single rule clinical comment' in regen_html
+            assert 'Formula clinical comment' in regen_html
+            assert _db_hit_rows(regen_html) == _db_hit_rows(live_html)
+
+    def test_respro_add_triggers_drift_warning_preserves_provenance_and_sync_refreshes_hash(
+        self, project_db: Path, sample_vcf: Path, sample_ref_fasta: Path, tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        rdb = tmp_path / 'results.db'
+        live_out = _run_profile(
+            project_db, sample_vcf, sample_ref_fasta, rdb, tmp_path, '--export', 'json', out_name='live',
+        )
+        live_json = list(live_out.glob('*.results.json'))[0]
+        live_raw = live_json.read_text(encoding='utf-8')
+        assert str(tmp_path) not in live_raw
+        live_payload = json.loads(live_raw)
+        orig_prov = live_payload['provenance']
+        assert live_payload['run']['project_db_path'] == project_db.name
+        assert set(orig_prov['inputs']) == {'vcf', 'ref_fasta'}
+        assert orig_prov['inputs']['vcf']['filename'] == sample_vcf.name
+        assert orig_prov['inputs']['ref_fasta']['filename'] == sample_ref_fasta.name
+
+        pconn = open_project_db(project_db)
+        uuid_before = project_fingerprint(pconn)
+        hash_before = project_content_hash(pconn)
+        pconn.close()
+        assert orig_prov['project_content_hash'] == hash_before
+
+        # Add a rule to the same project DB via `respro add` (UUID unchanged, content hash changes).
+        extra_rules = tmp_path / 'extra_rules.tsv'
+        extra_rules.write_text(
+            'feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\n'
+            'gag\ttiny_ref\t4\tR\tQ\tTestDrug\tresistant\n',
+            encoding='utf-8',
+        )
+        r_add = runner.invoke(app, [
+            'add', '--project', str(project_db), '--rules', str(extra_rules), '--no-additional-info',
+        ])
+        assert r_add.exit_code == 0, r_add.output
+
+        pconn = open_project_db(project_db)
+        assert project_fingerprint(pconn) == uuid_before
+        hash_after = project_content_hash(pconn)
+        pconn.close()
+        assert hash_after != hash_before
+
+        # Regenerate from DB and JSON both warn on content hash drift, proceed, and preserve provenance on re-export.
+        for args, out_name in (
+            (['--results-db', str(rdb), '--run-id', '1'], 'regen_db_drift'),
+            (['--json', str(live_json)], 'regen_json_drift'),
+        ):
+            caplog.clear()
+            out_dir = tmp_path / out_name
+            with caplog.at_level(logging.WARNING, logger='respro'):
+                res = runner.invoke(app, [
+                    'regenerate', *args, '--project', str(project_db),
+                    '--output', str(out_dir), '--export', 'json',
+                ])
+            assert res.exit_code == 0, res.output
+            assert any('project_content_hash' in rec.message for rec in caplog.records)
+            reexported = json.loads(list(out_dir.glob('*.results.json'))[0].read_text(encoding='utf-8'))
+            assert reexported['provenance'] == orig_prov
+            assert reexported['run']['project_db_path'] == project_db.name
+
+        # Sync refreshes project_content_hash; subsequent regenerate emits no drift warning.
+        r_sync = runner.invoke(app, ['manage', 'results', str(rdb), '--sync', str(project_db)])
+        assert r_sync.exit_code == 0, r_sync.output
+
+        rconn = open_results_db(rdb)
+        synced_run, _ = load_run(rconn, 1)
+        rconn.close()
+        synced_prov = json.loads(synced_run['provenance_json'])
+        assert synced_prov['project_content_hash'] == hash_after
+        assert synced_prov['inputs'] == orig_prov['inputs']
+        assert synced_prov['config_digest'] == orig_prov['config_digest']
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger='respro'):
+            r_clean = runner.invoke(app, [
+                'regenerate', '--results-db', str(rdb), '--run-id', '1',
+                '--project', str(project_db), '--output', str(tmp_path / 'regen_post_sync'),
+            ])
+        assert r_clean.exit_code == 0, r_clean.output
+        assert not any('project_content_hash' in rec.message for rec in caplog.records)
 
 
 # ── `respro classify` ─────────────────────────────────────────────────────────

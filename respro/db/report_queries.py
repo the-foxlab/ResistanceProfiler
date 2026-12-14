@@ -9,6 +9,7 @@ import sqlite3
 import statistics
 from collections.abc import Sequence
 
+from respro.db.drugs import DRUG_KIND_LABELS
 from respro.db.models import is_internal_formula_component_drug_name
 
 logger = logging.getLogger(__name__)
@@ -237,6 +238,28 @@ def load_tier1_phenotype_rows(
             params,
         ).fetchall()
     return [(row[0], row[1], row[2], int(row[3])) for row in rows]
+
+
+def load_drug_kind_labels(project_conn: sqlite3.Connection | None) -> tuple[str, str]:
+    """Return ``(singular, plural)`` display labels derived from non-sentinel ``drug.kind`` values."""
+    default_labels = DRUG_KIND_LABELS['drug']
+    if project_conn is None:
+        return default_labels
+    try:
+        rows = project_conn.execute('SELECT name, kind FROM drug').fetchall()
+    except sqlite3.Error as exc:
+        logger.debug('Failed to load drug kinds from DB: %s', exc)
+        return default_labels
+
+    kinds = {
+        (row[1] or '').strip().lower()
+        for row in rows
+        if not is_internal_formula_component_drug_name(row[0] or '')
+    }
+    if len(kinds) == 1:
+        only_kind = next(iter(kinds))
+        return DRUG_KIND_LABELS.get(only_kind, default_labels)
+    return default_labels
 
 
 def load_drug_class_map(project_conn: sqlite3.Connection | None) -> dict[str, str]:

@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="650" viewBox="0 0 1120 650">
+  <rect x="0" y="0" width="1120" height="650" fill="#ffffff"/>
+  <text x="32.0" y="36.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">Codon-Level Effect Inference: Single Variant vs. Multiple SNPs in One Codon</text>
+  <text x="32.0" y="55.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#475569">Translating internal-coordinate variants into amino-acid consequences, contrasting single-site edits with joint co-codon resolution</text>
+  <line x1="32.0" y1="66.0" x2="1088.0" y2="66.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <text x="32.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">A</text>
+  <text x="52.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Single Variant in a Codon (respro/core/codons.py)</text>
+  <rect x="32.0" y="106.0" width="488.0" height="146.0" rx="5.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="43.0" y="125.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">Reading Frame &amp; Strand Mapping</text>
+  <text x="46.0" y="146.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">CDS (codon_start = 1):</text>
+  <rect x="200.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <text x="211.0" y="146.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="bold" fill="#64748b">C</text>
+  <text x="211.0" y="167.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="8.8" font-weight="normal" fill="#64748b">None</text>
+  <rect x="232.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="243.0" y="146.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="256.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#fef6e7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="267.0" y="146.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#92400e">A</text>
+  <rect x="280.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="291.0" y="146.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="312.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="323.0" y="146.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">G</text>
+  <rect x="336.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="347.0" y="146.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <rect x="360.0" y="130.0" width="22.0" height="24.0" rx="2.5" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="371.0" y="146.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <text x="267.0" y="167.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#1e3a5f">codon 0 (K)</text>
+  <text x="347.0" y="167.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#1e3a5f">codon 1 (E)</text>
+  <text x="46.0" y="192.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="normal" fill="#1e293b">codon_idx    = ⌊(nt_offset − codon_start) / 3⌋</text>
+  <text x="46.0" y="209.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="normal" fill="#1e293b">pos_in_codon = (nt_offset − codon_start) mod 3</text>
+  <text x="46.0" y="233.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#475569">Pre-start bases (nt_offset &lt; codon_start) return None; minus-strand alleles are RC.</text>
+  <rect x="32.0" y="266.0" width="488.0" height="352.0" rx="5.0" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="43.0" y="285.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">Single-Variant Consequence Classification</text>
+  <text x="46.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="bold" fill="#475569">Class</text>
+  <text x="175.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="bold" fill="#475569">Codon / Length Change</text>
+  <text x="382.0" y="302.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="bold" fill="#475569">Emitted AA</text>
+  <line x1="44.0" y1="308.0" x2="508.0" y2="308.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <rect x="44.0" y="316.0" width="114.0" height="25.0" rx="3.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="101.0" y="331.9" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#92400e">Missense</text>
+  <text x="175.0" y="332.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="normal" fill="#1e293b">AAA (K) → ACA (T)</text>
+  <text x="382.0" y="332.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#92400e">K1T</text>
+  <line x1="44.0" y1="349.0" x2="508.0" y2="349.0" stroke="#f1f5f9" stroke-width="1.0"/>
+  <rect x="44.0" y="358.0" width="114.0" height="25.0" rx="3.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="101.0" y="373.9" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#14532d">Synonymous</text>
+  <text x="175.0" y="374.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="normal" fill="#1e293b">AAA (K) → AAG (K)</text>
+  <text x="382.0" y="374.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#14532d">K1K (silent)</text>
+  <line x1="44.0" y1="391.0" x2="508.0" y2="391.0" stroke="#f1f5f9" stroke-width="1.0"/>
+  <rect x="44.0" y="400.0" width="114.0" height="25.0" rx="3.0" fill="#f1f5f9" stroke="#0f172a" stroke-width="1.0"/>
+  <text x="101.0" y="415.9" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#0f172a">Stop gained</text>
+  <text x="175.0" y="416.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="normal" fill="#1e293b">AAA (K) → TAA (*)</text>
+  <text x="382.0" y="416.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#0f172a">K1*</text>
+  <line x1="44.0" y1="433.0" x2="508.0" y2="433.0" stroke="#f1f5f9" stroke-width="1.0"/>
+  <rect x="44.0" y="442.0" width="114.0" height="25.0" rx="3.0" fill="#f5f1fa" stroke="#7c3aed" stroke-width="1.0"/>
+  <text x="101.0" y="457.9" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#4c1d95">Start / Stop lost</text>
+  <text x="175.0" y="458.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="normal" fill="#1e293b">ATG (M) → ACG (T)</text>
+  <text x="382.0" y="458.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#4c1d95">M1T (codon 0)</text>
+  <line x1="44.0" y1="475.0" x2="508.0" y2="475.0" stroke="#f1f5f9" stroke-width="1.0"/>
+  <rect x="44.0" y="484.0" width="114.0" height="25.0" rx="3.0" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.0"/>
+  <text x="101.0" y="499.9" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#991b1b">Frameshift</text>
+  <text x="175.0" y="500.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="normal" fill="#1e293b">Δlen mod 3 ≠ 0</text>
+  <text x="382.0" y="500.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#991b1b">K1fsX</text>
+  <line x1="44.0" y1="517.0" x2="508.0" y2="517.0" stroke="#f1f5f9" stroke-width="1.0"/>
+  <rect x="44.0" y="526.0" width="114.0" height="25.0" rx="3.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="101.0" y="541.9" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#164e52">In-frame indel</text>
+  <text x="175.0" y="542.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="normal" fill="#1e293b">Δlen mod 3 = 0</text>
+  <text x="382.0" y="542.5" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#164e52">K1KG / KG1K</text>
+  <text x="46.0" y="594.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#475569">Mid-codon in-frame indels (frame_offset ≠ 2) split into an optional</text>
+  <text x="46.0" y="608.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#475569">anchor AA substitution plus the inserted/deleted AA payload.</text>
+  <line x1="542.0" y1="80.0" x2="542.0" y2="624.0" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="564.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">B</text>
+  <text x="584.0" y="92.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Multiple SNPs in the Same Codon (respro/core/combined_snp.py)</text>
+  <rect x="564.0" y="106.0" width="524.0" height="112.0" rx="5.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <text x="575.0" y="125.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#1e3a5f">Co-Codon SNP Group  (Internal Codon: AAA = Lys, K)</text>
+  <rect x="580.0" y="140.0" width="24.0" height="24.0" rx="2.5" fill="#fef6e7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="592.0" y="156.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#92400e">A</text>
+  <rect x="606.0" y="140.0" width="24.0" height="24.0" rx="2.5" fill="#fef6e7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="618.0" y="156.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#92400e">A</text>
+  <rect x="632.0" y="140.0" width="24.0" height="24.0" rx="2.5" fill="#ffffff" stroke="#4a6b9c" stroke-width="1.1"/>
+  <text x="644.0" y="156.2" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12" font-weight="bold" fill="#1e3a5f">A</text>
+  <text x="672.0" y="149.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#92400e">SNP 1 (pos 0):  A → C   (AF = 0.80)</text>
+  <text x="672.0" y="169.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="bold" fill="#92400e">SNP 2 (pos 1):  A → G   (AF = 0.80)</text>
+  <text x="580.0" y="198.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="normal" fill="#1e3a5f">plan_combined_snp_groups groups all SNPs sharing (feature_id, codon_idx).</text>
+  <rect x="564.0" y="232.0" width="524.0" height="72.0" rx="5.0" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.2"/>
+  <text x="575.0" y="251.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#991b1b">Pitfall of Independent Single-SNP Annotation (Avoided)</text>
+  <text x="575.0" y="268.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">• Evaluating SNP 1 alone predicts  CAA (Gln, Q) — never present if SNPs co-occur!</text>
+  <text x="575.0" y="284.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">• Evaluating SNP 2 alone predicts  AGA (Arg, R) — wrong codon &amp; inflated AA freq.</text>
+  <rect x="564.0" y="320.0" width="524.0" height="212.0" rx="5.0" fill="#ffffff" stroke="#334155" stroke-width="1.2"/>
+  <text x="575.0" y="339.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">Joint Codon State Enumeration ({ref, ALT}₀ × {ref, ALT}₁)</text>
+  <text x="578.0" y="356.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Codon</text>
+  <text x="668.0" y="356.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">AA</text>
+  <text x="722.0" y="356.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Marginals (q)</text>
+  <text x="838.0" y="356.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Fréchet [L, U]</text>
+  <text x="956.0" y="356.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Status</text>
+  <line x1="574.0" y1="362.0" x2="1076.0" y2="362.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <rect x="572.0" y="367.0" width="506.0" height="32.0" rx="3.0" fill="#eef8f2" stroke="none"/>
+  <text x="578.0" y="386.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="bold" fill="#0f172a">CGA</text>
+  <text x="668.0" y="386.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e293b">R (Arg)</text>
+  <text x="722.0" y="386.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="normal" fill="#475569">(0.80, 0.80)</text>
+  <text x="838.0" y="386.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="bold" fill="#1e293b">[0.60, 0.80]</text>
+  <rect x="954.0" y="371.0" width="118.0" height="22.0" rx="3.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="1013.0" y="385.1" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.0" font-weight="bold" fill="#14532d">ACCEPTED (F=0.75)</text>
+  <text x="578.0" y="424.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="bold" fill="#0f172a">CAA</text>
+  <text x="668.0" y="424.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#1e293b">Q (Gln)</text>
+  <text x="722.0" y="424.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="normal" fill="#475569">(0.80, 0.20)</text>
+  <text x="838.0" y="424.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">[0.00, 0.20]</text>
+  <rect x="954.0" y="409.0" width="118.0" height="22.0" rx="3.0" fill="#f1f5f9" stroke="#64748b" stroke-width="1.0"/>
+  <text x="1013.0" y="423.1" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.0" font-weight="bold" fill="#334155">Excluded (L=0)</text>
+  <text x="578.0" y="462.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="bold" fill="#0f172a">AGA</text>
+  <text x="668.0" y="462.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#1e293b">R (Arg)</text>
+  <text x="722.0" y="462.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="normal" fill="#475569">(0.20, 0.80)</text>
+  <text x="838.0" y="462.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">[0.00, 0.20]</text>
+  <rect x="954.0" y="447.0" width="118.0" height="22.0" rx="3.0" fill="#f1f5f9" stroke="#64748b" stroke-width="1.0"/>
+  <text x="1013.0" y="461.1" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.0" font-weight="bold" fill="#334155">Excluded (L=0)</text>
+  <text x="578.0" y="500.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="bold" fill="#0f172a">AAA</text>
+  <text x="668.0" y="500.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#1e293b">K (ref)</text>
+  <text x="722.0" y="500.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="normal" fill="#475569">(0.20, 0.20)</text>
+  <text x="838.0" y="500.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">[0.00, 0.20]</text>
+  <rect x="954.0" y="485.0" width="118.0" height="22.0" rx="3.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="1013.0" y="499.1" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.0" font-weight="bold" fill="#1e3a5f">Reference</text>
+  <rect x="564.0" y="546.0" width="524.0" height="72.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <text x="575.0" y="565.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#164e52">Amino-Acid Frequency vs. Nucleotide AF</text>
+  <text x="575.0" y="582.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">• Rule matching uses amino-acid frequency (single_exchange_aa_freq / state.lower),</text>
+  <text x="575.0" y="598.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" fill="#334155">  NOT raw nucleotide AF — impossible solo chimeras (L = 0) never fire rules.</text>
+</svg>

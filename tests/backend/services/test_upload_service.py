@@ -99,6 +99,7 @@ class TestSaveUploadStream:
 class TestJsonUploadValidation:
     def _valid_results_json(self) -> bytes:
         payload = {
+            'format_version': 2,
             'run': {
                 'project_name': 'demo',
                 'reference_name': 'tiny_ref',

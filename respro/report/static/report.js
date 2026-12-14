@@ -16,6 +16,7 @@
     document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
   }
   if (window.parent !== window) {
+    document.documentElement.setAttribute('data-embedded', 'true');
     window.addEventListener('message', function (event) {
       if (event.source !== window.parent) {
         return;
@@ -27,6 +28,7 @@
     // Default until the first host message arrives: light. The host posts
     // immediately on iframe load, so a dark host never flashes light.
   } else {
+    document.documentElement.removeAttribute('data-embedded');
     setTheme('light');
   }
 })();
@@ -68,6 +70,8 @@ document.addEventListener('DOMContentLoaded', function () {
       if (contentElement) {
         contentElement.classList.add('active');
       }
+
+      postReportHeight();
     });
   });
 
@@ -114,23 +118,51 @@ document.addEventListener('DOMContentLoaded', function () {
 
   // ── Hosted height sync ──────────────────────────────────────────────────
   // When embedded in the webapp iframe, keep the parent's frame height in
-  // sync with this document's content. The parent cannot read
-  // contentDocument across origins (dev mode), so the report reports its
-  // own height. A ResizeObserver catches late layout shifts (images, tab
-  // switches) that arrive after the initial load.
-  if (window.parent !== window && typeof ResizeObserver !== 'undefined') {
-    var postReportHeight = function () {
-      var height = Math.max(
-        document.body.scrollHeight,
-        document.documentElement.scrollHeight
-      );
-      if (height > 0) {
+  // sync with the active tab's content height (both growing and shrinking).
+  // Measure .report-container (or body fallback) instead of
+  // document.documentElement.scrollHeight, which is floored to the iframe's
+  // current viewport height and would prevent shrinking on shorter tabs.
+  var postReportHeight = function () {};
+  if (window.parent !== window) {
+    var heightTarget = document.querySelector('.report-container') || document.body;
+    var lastPostedHeight = 0;
+    var measureReportHeight = function () {
+      if (!heightTarget) {
+        return 0;
+      }
+      var hasRect = typeof heightTarget.getBoundingClientRect === 'function';
+      var containerRect = hasRect ? heightTarget.getBoundingClientRect() : null;
+      var rectHeight = containerRect ? Math.ceil(containerRect.height) : 0;
+      var scrollHeight = heightTarget.scrollHeight || 0;
+      var height = Math.max(rectHeight, scrollHeight);
+
+      // Account for open absolutely-positioned filter dropdowns that may
+      // extend below a short table or empty tab.
+      if (containerRect) {
+        document.querySelectorAll('.mutation-filter-menu[open] .mutation-filter-options').forEach(function (menu) {
+          var menuRect = menu.getBoundingClientRect();
+          if (menuRect.height > 0) {
+            height = Math.max(height, Math.ceil(menuRect.bottom - containerRect.top) + 8);
+          }
+        });
+      }
+
+      return height;
+    };
+    postReportHeight = function () {
+      var height = measureReportHeight();
+      if (height > 0 && height !== lastPostedHeight) {
+        lastPostedHeight = height;
         window.parent.postMessage({ type: 'respro:report-height', height: height }, '*');
       }
     };
-    var heightObserver = new ResizeObserver(postReportHeight);
-    heightObserver.observe(document.body);
-    heightObserver.observe(document.documentElement);
+    if (typeof ResizeObserver !== 'undefined' && heightTarget) {
+      var heightObserver = new ResizeObserver(postReportHeight);
+      heightObserver.observe(heightTarget);
+    }
+    document.querySelectorAll('.mutation-filter-menu').forEach(function (menu) {
+      menu.addEventListener('toggle', postReportHeight);
+    });
     window.addEventListener('load', postReportHeight);
     postReportHeight();
   }

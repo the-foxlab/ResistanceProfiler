@@ -359,6 +359,18 @@ body {
   background: #232f3e;
 }
 
+/* ── Technical reference vector diagrams ── */
+.md-typeset img.respro-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #ffffff;
+  border: 1px solid var(--respro-line);
+  border-radius: 10px;
+  padding: 0.35rem;
+  margin: 1rem 0 1.25rem;
+}
+
 /* ── Footer ── */
 .md-footer {
   background-color: var(--md-primary-fg-color--dark);

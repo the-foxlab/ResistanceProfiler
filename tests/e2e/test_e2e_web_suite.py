@@ -425,6 +425,7 @@ def _write_synthetic_results_json(
     if references is not None:
         run_obj['references'] = [{'reference_name': r} for r in references]
     payload = {
+        'format_version': 2,
         'run': run_obj,
         'variant_result': variants if variants is not None else [],
         'coverage_gap': coverage_gaps if coverage_gaps is not None else [],

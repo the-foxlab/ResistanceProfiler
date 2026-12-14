@@ -39,6 +39,11 @@
   letter-spacing: 0.02em;
 }
 
+.database-meta-tag {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .database-meta-description {
   margin: 0;
   max-width: none;

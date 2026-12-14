@@ -11,6 +11,7 @@ import {
   formatDrugNameWithAlias,
   extractDoiTokens,
   limitPieSlices,
+  resolveDrugKindLabels,
 } from './shared-helpers';
 
 function buildCountPie({ key, title, centerLabel, entries, total }) {
@@ -31,10 +32,10 @@ function buildCountPie({ key, title, centerLabel, entries, total }) {
   };
 }
 
-function buildRulesPerDrugPie(rules, aliasLookup) {
+function buildRulesPerDrugPie(rules, aliasLookup, drugLabels) {
   const counts = new Map();
   rules.forEach((rule) => {
-    const drugName = displayValue(rule.drug, 'Unspecified drug');
+    const drugName = displayValue(rule.drug, drugLabels.unspecified);
     const key = drugName.trim().toLowerCase();
     const entry = counts.get(key) || {
       label: formatDrugNameWithAlias(drugName, aliasLookup),
@@ -46,16 +47,16 @@ function buildRulesPerDrugPie(rules, aliasLookup) {
 
   return buildCountPie({
     key: 'rules-per-drug',
-    title: 'Mutations per Drug',
-    centerLabel: 'drugs',
+    title: `Mutations per ${drugLabels.singular}`,
+    centerLabel: drugLabels.plural.toLowerCase(),
     entries: Array.from(counts.values(), (entry) => [entry.label, entry.count]),
   });
 }
 
-function buildDoiPerDrugPie(rules, formulaRules, aliasLookup) {
+function buildDoiPerDrugPie(rules, formulaRules, aliasLookup, drugLabels) {
   const counts = new Map();
   combineRules(rules, formulaRules).forEach((rule) => {
-    const drugName = displayValue(rule.drug, 'Unspecified drug');
+    const drugName = displayValue(rule.drug, drugLabels.unspecified);
     const key = drugName.trim().toLowerCase();
     const entry = counts.get(key) || {
       label: formatDrugNameWithAlias(drugName, aliasLookup),
@@ -69,7 +70,7 @@ function buildDoiPerDrugPie(rules, formulaRules, aliasLookup) {
   const total = entries.reduce((sum, [, count]) => sum + count, 0);
   return buildCountPie({
     key: 'dois-per-drug',
-    title: 'Publications per Drug',
+    title: `Publications per ${drugLabels.singular}`,
     centerLabel: 'publications',
     entries,
     total,
@@ -135,10 +136,11 @@ function buildRuleTypePie(rules, formulaRules) {
 
 export function buildSummaryPies(rules, formulaRules, plotMeta) {
   const aliasLookup = buildDrugAliasLookup(plotMeta);
+  const drugLabels = resolveDrugKindLabels(plotMeta);
   const pies = [
     buildRuleTypePie(rules, formulaRules),
-    buildRulesPerDrugPie(rules, aliasLookup),
-    buildDoiPerDrugPie(rules, formulaRules, aliasLookup),
+    buildRulesPerDrugPie(rules, aliasLookup, drugLabels),
+    buildDoiPerDrugPie(rules, formulaRules, aliasLookup, drugLabels),
     buildMutationsPerGenePie(rules),
     buildEntriesPerOrganismPie(rules, plotMeta),
   ].filter(Boolean);

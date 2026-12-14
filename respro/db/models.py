@@ -351,6 +351,7 @@ class AnnotatedVariant:
                 'drug': r.drug_name,
                 'external_id': r.external_id,
                 'reference_identifier': r.reference_identifier,
+                'position': r.position,
                 'reference': r.reference,
                 'mutation': r.mutation,
                 'phenotype': r.phenotype,
@@ -359,6 +360,7 @@ class AnnotatedVariant:
                 'fold_ic50': r.fold_ic50,
                 'score': r.score,
                 'source': r.source,
+                'comment': r.comment,
                 'publications': [p.to_dict() for p in r.publications],
                 'pubchem_url': r.pubchem_url,
             }
@@ -389,6 +391,7 @@ class FormulaRuleHit:
             'score': rs.score,
             'publications': [p.to_dict() for p in rs.publications],
             'source': rs.source,
+            'comment': rs.comment,
             'pubchem_url': rs.pubchem_url,
             'rule_group': rs.group_name,
             'logic_expression': rs.logic_expression,
@@ -396,6 +399,7 @@ class FormulaRuleHit:
                 {
                     'member_id': m.external_id,
                     'feature': m.feature_name,
+                    'reference_identifier': m.reference_identifier,
                     'position': m.position + 1,  # 1-based for user-facing output
                     'reference': m.reference,
                     'mutation': m.mutation,
@@ -408,6 +412,7 @@ class FormulaRuleHit:
             'member_count': self.member_count,
             'matched_variants': [
                 {
+                    'chrom': v.variant.chrom,
                     'feature': v.feature_name,
                     'codon_pos': v.codon_pos + 1,
                     'ref_aa': v.ref_aa,

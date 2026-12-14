@@ -31,6 +31,8 @@ def build_summary_context(
     formula_hit_annotation_ids: set[int] | None = None,
     is_multi_species: bool = False,
     reference_name_by_chrom: dict[str, str] | None = None,
+    drug_kind_label: str = 'Drug',
+    drug_kind_plural: str = 'Drugs',
 ) -> dict:
     """Build the complete context dict for the Summary tab."""
     formula_ids = formula_hit_annotation_ids or set()
@@ -52,6 +54,8 @@ def build_summary_context(
         'narrative': str(build_summary_narrative(
             result, display_names, drug_table, formula_ids,
             is_multi_species=is_multi_species,
+            drug_kind_label=drug_kind_label,
+            drug_kind_plural=drug_kind_plural,
         )),
         'drug_table': drug_table,
         'db_hits_summary': {
@@ -202,6 +206,8 @@ def build_summary_narrative(
     drug_table: dict,
     formula_hit_annotation_ids: set[int],
     is_multi_species: bool = False,
+    drug_kind_label: str = 'Drug',
+    drug_kind_plural: str = 'Drugs',
 ) -> Markup:
     """Build the clinician-facing summary narrative with coverage and high-impact caveats."""
     paragraphs: list[str] = []
@@ -262,9 +268,11 @@ def build_summary_narrative(
         org_html = escape(result.organism) if result.organism else 'Unknown organism'
         feature_clause = f'The tested sequence information of <strong>{org_html}</strong> mapped to no profiled features'
 
+    singular_lower = drug_kind_label.lower()
+    plural_lower = drug_kind_plural.lower()
     n_drugs = len(assessed_rows) if assessed_rows else len(drug_rows)
     if has_assessment and n_drugs:
-        drug_word = 'drug' if n_drugs == 1 else 'drugs'
+        drug_word = singular_lower if n_drugs == 1 else plural_lower
         paragraphs.append(
             f'{feature_clause} and was evaluated against known resistance-associated mutations '
             f'for {n_drugs} {drug_word}.'
@@ -272,11 +280,11 @@ def build_summary_narrative(
     elif drug_rows:
         paragraphs.append(
             f'{feature_clause} and was evaluated against known resistance-associated mutations, '
-            'but no final drug interpretation algorithm is configured.'
+            f'but no final {singular_lower} interpretation algorithm is configured.'
         )
     else:
         paragraphs.append(
-            f'{feature_clause} and was evaluated, but no in-scope drugs were available for interpretation.'
+            f'{feature_clause} and was evaluated, but no in-scope {plural_lower} were available for interpretation.'
         )
 
     uncovered_positions = sum(max(0, gap.codon_end - gap.codon_start + 1) for gap in result.coverage_gaps)
@@ -312,7 +320,7 @@ def build_summary_narrative(
         ordered_labels = sorted(label_drugs, key=lambda lbl: (-label_ranks[lbl], lbl))
         list_sections = [
             f'<strong style="color: {rank_to_colour(label_ranks[label])};">'
-            f'{escape(f"Drugs assessed as {label}")}:</strong> '
+            f'{escape(f"{drug_kind_plural} assessed as {label}")}:</strong> '
             f'{join_english_list([escape(n) for n in sorted(label_drugs[label], key=str.lower)])}.'
             for label in ordered_labels
         ]

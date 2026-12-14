@@ -28,6 +28,7 @@ from respro.core.query import (
     resolve_fasta_query,
     select_matches_for_reference,
 )
+from respro.db.results import build_run_provenance
 from respro.db.rules_queries import get_project_example_fasta
 from respro.db.schema import open_project_db
 from respro.utils.cli_errors import cli_error, render_click_exception
@@ -155,6 +156,12 @@ def _profile_fasta_command(
             )
 
         effective_input_name = input_display_name or ('example.fasta' if use_example else consensus_fasta.name)
+        provenance = build_run_provenance(
+            project_conn=project_conn,
+            cfg=cfg,
+            mode='fasta',
+            input_files={'consensus_fasta': (effective_input_name, consensus_fasta)},
+        )
         result = assemble_multi_reference_result(
             project_conn=project_conn,
             query_records=[QueryRecord(query_name, query_seq, narrowed_matches)],
@@ -179,6 +186,7 @@ def _profile_fasta_command(
             log=logger,
             extra_export_formats=export_formats,
             cfg=cfg,
+            provenance=provenance,
         )
         print_completion_panel(console, '✓ Profiling complete', result, outputs)
 

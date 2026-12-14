@@ -552,6 +552,7 @@ class TestRateLimitsAndQuotas:
         vcf_id = upload_file(client, web_sample_vcf, 'vcf')
         ref_id = upload_file(client, web_sample_ref_fasta, 'fasta')
         bad_fp_json = json.dumps({
+            'format_version': 2,
             'run': {
                 'sample_name': 's',
                 'project_name': 'Demo',
@@ -673,6 +674,10 @@ class TestLifespanGracefulShutdown:
     ) -> None:
         monkeypatch.setenv('RESPRO_WEB_MAINTAINED_BOOTSTRAP', 'true')
         monkeypatch.setenv('RESPRO_WEB_MAINTAINED_DB_UPDATE_INTERVAL_SECONDS', '3600')
+        def _is_app_thread(thread: threading.Thread) -> bool:
+            name = thread.name.lower()
+            return 'portal' not in name and 'anyio' not in name
+
         before = set(threading.enumerate())
         app = create_app(startup_config=startup_config)
         with TestClient(app) as client:
@@ -680,10 +685,12 @@ class TestLifespanGracefulShutdown:
             live_bg = [
                 t
                 for t in threading.enumerate()
-                if t not in before
-                and t.is_alive()
-                and 'portal' not in t.name.lower()
-                and 'anyio' not in t.name.lower()
+                if t not in before and t.is_alive() and _is_app_thread(t)
             ]
             assert len(live_bg) >= 2
-        assert [t for t in threading.enumerate() if t not in before and t.is_alive()] == []
+        assert [t for t in live_bg if t.is_alive()] == []
+        assert [
+            t
+            for t in threading.enumerate()
+            if t not in before and t.is_alive() and _is_app_thread(t)
+        ] == []

@@ -11,7 +11,6 @@ from pathlib import Path
 
 import click
 import matplotlib.pyplot as plt
-import pysam
 import pytest
 from Bio.Seq import Seq
 from typer.testing import CliRunner
@@ -25,6 +24,7 @@ from respro.db.models import ProfilingResult, ReferenceGroup, VariantCall
 from respro.db.results import load_run, save_run
 from respro.db.schema import init_results_db, open_project_db
 from respro.report.plots import _build_lollipop_figure
+from tests.helpers.bam import write_indexed_bam
 from tests.helpers.db_factory import build_project_db
 
 runner = CliRunner()
@@ -382,18 +382,11 @@ class TestAssemblyAndCollisionGate:
 class TestBamMultiAndVcfEligibility:
     @staticmethod
     def _write_two_contig_bam(bam_path: Path) -> None:
-        header = {'HD': {'VN': '1.0'}, 'SQ': [{'SN': 'chrom_a', 'LN': len(_REF_A_SEQ)}, {'SN': 'chrom_b', 'LN': len(_REF_B_SEQ)}]}
-        with pysam.AlignmentFile(str(bam_path), 'wb', header=header) as bam:
-            for cid, seq in enumerate((_REF_A_SEQ, _REF_B_SEQ)):
-                rseq = seq[:30]
-                quals = pysam.qualitystring_to_array('I' * 30)
-                for i in range(20):
-                    r = pysam.AlignedSegment()
-                    r.query_name, r.query_sequence, r.flag, r.reference_id = f'{cid}_{i}', rseq, 0, cid
-                    r.reference_start, r.mapping_quality, r.cigar = 0, 60, ((0, 30),)
-                    r.next_reference_id, r.next_reference_start, r.template_length, r.query_qualities = -1, -1, 0, quals
-                    bam.write(r)
-        pysam.index(str(bam_path))
+        write_indexed_bam(
+            bam_path,
+            [('chrom_a', len(_REF_A_SEQ), _REF_A_SEQ[:30]), ('chrom_b', len(_REF_B_SEQ), _REF_B_SEQ[:30])],
+            reads_per_contig=20,
+        )
 
     def test_bam_multi_chrom_unmatched_contig_and_single_ref_parity(self, multi_ref_db: Path, tmp_path: Path) -> None:
         bam = tmp_path / 'sample.bam'
@@ -475,7 +468,7 @@ class TestMultiReferencePersistenceAndReporting:
         rdb = tmp_path / 'results.db'
         rconn = init_results_db(rdb)
         try:
-            assert rconn.execute("SELECT value FROM results_meta WHERE key = 'results_schema_version'").fetchone()['value'] == '1'
+            assert rconn.execute("SELECT value FROM results_meta WHERE key = 'results_schema_version'").fetchone()['value'] == '2'
 
             # Two-ref run
             res2 = _assemble(multi_ref_db, f'>chrom_a\n{_REF_A_SEQ}\n>chrom_b\n{_REF_B_SEQ}\n', tmp_path)

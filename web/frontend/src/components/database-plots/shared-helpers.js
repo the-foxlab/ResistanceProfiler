@@ -140,3 +140,13 @@ export function formatDrugNameWithAlias(name, aliasLookup) {
   const alias = aliasLookup.get(drugName.trim().toLowerCase()) || '';
   return alias ? `${drugName} (${alias})` : drugName;
 }
+
+export function resolveDrugKindLabels(plotMeta) {
+  const singular = typeof plotMeta?.drug_kind_label === 'string' && plotMeta.drug_kind_label.trim()
+    ? plotMeta.drug_kind_label.trim()
+    : 'Drug';
+  const plural = typeof plotMeta?.drug_kind_plural === 'string' && plotMeta.drug_kind_plural.trim()
+    ? plotMeta.drug_kind_plural.trim()
+    : 'Drugs';
+  return { singular, plural, unspecified: `Unspecified ${singular.toLowerCase()}` };
+}

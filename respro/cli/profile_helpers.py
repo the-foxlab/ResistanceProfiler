@@ -6,7 +6,7 @@ import logging
 import re
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import click
 from rich.console import Console
@@ -306,40 +306,42 @@ def reconstruct_reference_groups(
     project_conn: sqlite3.Connection,
     run_dict: dict,
     variant_rows: list[dict],
-    profiled_by_ref: dict[str, list[str]],
+    reference_groups: list[dict] | None = None,
 ) -> tuple[list[ReferenceGroup], list, list, set[str], str]:
     """Reconstruct ``ReferenceGroup``s plus reporting features/rules for stored runs (regenerate/sync)."""
-    # Collect ordered (reference_name, query_name) pairs without collapsing multi-chrom targeted refs.
-    ref_query_pairs: list[tuple[str, str]] = []
+    # Collect ordered (reference_name, query_name, explicit_profiled_feature_names | None) tuples.
+    # None means feature scope was not recorded (fallback to all ruled features);
+    # [] means an explicitly empty feature list and is preserved verbatim.
+    group_specs: list[tuple[str, str, list[str] | None]] = []
     seen_pairs: set[tuple[str, str]] = set()
-    json_references = run_dict.get('references') or []
+    persisted_groups = reference_groups if reference_groups is not None else (run_dict.get('references') or [])
 
-    def _add_pair(ref_name: str, query_name: str) -> None:
+    def _add_group(ref_name: str, query_name: str, profiled_names: list[str] | None) -> None:
         if not ref_name:
             return
         pair = (ref_name, query_name or ref_name)
         if pair not in seen_pairs:
             seen_pairs.add(pair)
-            ref_query_pairs.append(pair)
+            group_specs.append((pair[0], pair[1], profiled_names))
 
-    is_fasta_mode = bool(run_dict.get('is_fasta_mode', 0))
-    if json_references:
-        for ref in json_references:
-            _add_pair(ref.get('reference_name', ''), ref.get('query_name', ''))
+    if persisted_groups:
+        for entry in persisted_groups:
+            raw_pfn = entry.get('profiled_feature_names')
+            explicit_names = list(raw_pfn) if raw_pfn is not None else None
+            _add_group(
+                str(entry.get('reference_name') or ''),
+                str(entry.get('query_name') or ''),
+                explicit_names,
+            )
     else:
         for row in variant_rows:
-            ref_name = row.get('reference_name', '') or run_dict.get('reference_name', '')
-            qname = ref_name if is_fasta_mode else (row.get('chrom', '') or ref_name)
-            _add_pair(ref_name, qname)
-        # Include zero-variant profiled references persisted in profiled_feature.
-        known_refs = {ref for ref, _ in ref_query_pairs}
-        for ref_name in profiled_by_ref:
-            if ref_name and ref_name not in known_refs:
-                _add_pair(ref_name, ref_name)
+            ref_name = str(row.get('reference_name') or run_dict.get('reference_name') or '')
+            qname = str(row.get('chrom') or ref_name)
+            _add_group(ref_name, qname, None)
 
-    if not ref_query_pairs:
-        fallback = run_dict.get('reference_name', '')
-        _add_pair(fallback, fallback)
+    if not group_specs:
+        fallback = str(run_dict.get('reference_name') or '')
+        _add_group(fallback, fallback, None)
 
     # Cache loaded reference metadata/features/rules per distinct reference_name.
     ref_cache: dict[str, tuple[int, str, int, list, list, list, set[str]]] = {}
@@ -349,7 +351,7 @@ def reconstruct_reference_groups(
     primary_organism = ''
     references: list[ReferenceGroup] = []
 
-    for ref_name, query_name in ref_query_pairs:
+    for ref_name, query_name, explicit_profiled_names in group_specs:
         if ref_name not in ref_cache:
             ref_row = project_conn.execute(
                 'SELECT id, organism, length FROM reference WHERE name = ?',
@@ -376,7 +378,9 @@ def reconstruct_reference_groups(
             all_rule_feature_names |= ref_rule_names
 
         ref_id, organism, ref_len, ref_features, ref_rules, ref_formulas, ref_rule_names = ref_cache[ref_name]
-        profiled_names = profiled_by_ref.get(ref_name) or sorted(ref_rule_names)
+        profiled_names = (
+            explicit_profiled_names if explicit_profiled_names is not None else sorted(ref_rule_names)
+        )
         feature_by_name = {f.name: f for f in ref_features}
         feature_matches = [
             FeatureMatch(
@@ -444,6 +448,7 @@ def export_and_persist_result(
     log: logging.Logger,
     extra_export_formats: set[str] | None = None,
     cfg: CliConfig = CLI_CONFIG,
+    provenance: dict[str, Any] | None = None,
 ) -> tuple[ProfilingResult, dict]:
     """Export an assembled ``ProfilingResult`` to disk and optionally persist to results DB."""
     features, rules, rule_feature_names = collect_reporting_scope(result, project_conn)
@@ -462,9 +467,12 @@ def export_and_persist_result(
         similarity_high=cfg.similarity.high,
         similarity_moderate=cfg.similarity.moderate,
         cfg=cfg,
+        provenance=provenance,
     )
     if results_conn is not None:
-        run_id = save_run(results_conn, project_path.resolve(), project_conn, result)
+        run_id = save_run(
+            results_conn, project_path.resolve(), project_conn, result, provenance=provenance,
+        )
         log.info('Run saved to results database with id %d', run_id)
     return result, outputs
 

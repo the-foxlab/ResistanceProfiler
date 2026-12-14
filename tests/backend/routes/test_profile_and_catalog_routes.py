@@ -243,19 +243,21 @@ class TestCatalogRoutes:
         assert 'created_at' in db_item
         assert 'supported_organisms' in db_item
         assert db_item['has_example'] is False
+        assert db_item['metadata']['tags'] == []
 
         project_db = sorted(startup_config.project_databases_dir.glob('*.db'))[0]
         with sqlite3.connect(project_db) as conn:
             conn.execute(
                 'UPDATE project SET metadata_maintainers = ?, metadata_contact = ?, '
-                'metadata_license = ?, example_fasta = ? WHERE id = 1',
-                ('Alice; Bob', 'team@example.org', 'MIT', '>example\nATGAAAGCT\n'),
+                'metadata_license = ?, metadata_tags = ?, example_fasta = ? WHERE id = 1',
+                ('Alice; Bob', 'team@example.org', 'MIT', 'HIV; clinical', '>example\nATGAAAGCT\n'),
             )
 
         updated = client.get('/api/databases').json()['data']['items'][0]
         assert updated['metadata']['maintainers'] == 'Alice; Bob'
         assert updated['metadata']['contact'] == 'team@example.org'
         assert updated['metadata']['license'] == 'MIT'
+        assert updated['metadata']['tags'] == ['HIV', 'clinical']
         assert updated['has_example'] is True
 
     def test_mutations_endpoint_alias_and_drug_groups(
@@ -311,6 +313,7 @@ class TestUploadRoutes:
                 'json',
                 'sample.results.json',
                 json.dumps({
+                    'format_version': 2,
                     'run': {
                         'project_name': 'demo',
                         'reference_name': 'tiny_ref',

@@ -127,6 +127,8 @@ describe('ReportPreviewSection security boundaries', () => {
       dispatchMessage({ data: { type: 'respro:report-height', height: bad }, source: frame.contentWindow });
       expect(frame.style.height).toBe('');
     }
+    dispatchMessage({ data: { type: 'respro:report-height', height: 1500 }, source: frame.contentWindow });
+    expect(frame.style.height).toBe('1502px');
     dispatchMessage({ data: { type: 'respro:report-height', height: 420.2 }, source: frame.contentWindow });
     expect(frame.style.height).toBe('423px');
     dispatchMessage({ data: { type: 'respro:report-height', height: 1e9 }, source: frame.contentWindow });

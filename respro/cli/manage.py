@@ -69,6 +69,7 @@ PROJECT_INFO_LABELS = {
     'metadata_maintainer_update': 'Maintainer update',
     'metadata_license': 'License',
     'metadata_tsv_checksum': 'TSV checksum',
+    'metadata_tags': 'Tags',
 }
 
 manage_app = typer.Typer(

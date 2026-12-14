@@ -416,6 +416,19 @@ body {
   overflow-y: auto;
 }
 
+/* When embedded in the webapp iframe, let the report shrink-wrap the active
+   tab rather than pinning body/.report-container to 100vh (the iframe's own
+   current height), so switching to a shorter tab shrinks the iframe cleanly. */
+:root[data-embedded='true'] body,
+:root[data-embedded='true'] .report-container {
+  min-height: 0;
+}
+
+:root[data-embedded='true'] .report-main {
+  flex: none;
+  overflow-y: visible;
+}
+
 .tab-content {
   display: none;
 }

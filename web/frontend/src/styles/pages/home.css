@@ -269,6 +269,18 @@
   line-height: 1.35;
 }
 
+.home-db-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.3rem;
+}
+
+.home-db-tag {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .home-db-organisms {
   display: grid;
   gap: 0.35rem;

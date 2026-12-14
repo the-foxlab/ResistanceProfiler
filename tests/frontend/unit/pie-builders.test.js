@@ -44,5 +44,29 @@ describe('buildSummaryPies', () => {
     expect(byKey['entries-per-organism'].slices.map((s) => [s.label, s.count])).toEqual([
       ['HSV-1', 3],
     ]);
+    expect(byKey['rules-per-drug'].title).toBe('Mutations per Drug');
+    expect(byKey['rules-per-drug'].centerLabel).toBe('drugs');
+    expect(byKey['dois-per-drug'].title).toBe('Publications per Drug');
   });
+
+  it.each([
+    ['Antibody', 'Antibodies', 'antibodies', 'RSV'],
+    ['Antiviral', 'Antivirals', 'antivirals', 'HSV-1'],
+  ])(
+    'uses resolved %s labels from plotMeta while keeping keys stable',
+    (singular, plural, expectedCenter, organism) => {
+      const rules = [
+        { reference_name: 'ref1', feature: 'F', drug: 'AgentA', publication: '10.1/a' },
+      ];
+      const summary = buildSummaryPies(rules, [], {
+        references: [{ reference_name: 'ref1', reference_organism: organism }],
+        drug_kind_label: singular,
+        drug_kind_plural: plural,
+      });
+      const byKey = Object.fromEntries(summary.pies.map((pie) => [pie.key, pie]));
+      expect(byKey['rules-per-drug'].title).toBe(`Mutations per ${singular}`);
+      expect(byKey['rules-per-drug'].centerLabel).toBe(expectedCenter);
+      expect(byKey['dois-per-drug'].title).toBe(`Publications per ${singular}`);
+    },
+  );
 });

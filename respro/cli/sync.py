@@ -20,8 +20,8 @@ from respro.db.models import ProfilingResult
 from respro.db.results import (
     list_runs,
     load_coverage_gaps,
-    load_profiled_features,
     load_run,
+    load_run_reference_groups,
     reconstruct_annotations,
     replace_run_results,
 )
@@ -116,9 +116,9 @@ def _sync_single_run(
         )
 
     coverage_gaps = load_coverage_gaps(results_conn, run_id)
-    profiled_by_ref = load_profiled_features(results_conn, run_id)
+    reference_groups = load_run_reference_groups(results_conn, run_id)
     references, _, _, _, primary_organism = reconstruct_reference_groups(
-        project_conn, run_dict, variant_rows, profiled_by_ref,
+        project_conn, run_dict, variant_rows, reference_groups,
     )
 
     # Preserve combined-codon states, source labels, and haplotype links; reset only rule outputs.

@@ -12,45 +12,85 @@ from respro.io.wikipedia import lookup_summary
 
 logger = logging.getLogger(__name__)
 
+DRUG_KIND_LABELS: dict[str, tuple[str, str]] = {
+    'drug': ('Drug', 'Drugs'),
+    'antiviral': ('Antiviral', 'Antivirals'),
+    'antibody': ('Antibody', 'Antibodies'),
+}
+
+
+def _reconcile_drug_kind(
+    conn: sqlite3.Connection,
+    drug_id: int,
+    drug_name: str,
+    existing_kind: str,
+    incoming_kind: str,
+) -> str:
+    """Fall back to neutral ``'drug'`` with one deterministic warning when a drug is reused under a different kind."""
+    if is_internal_formula_component_drug_name(drug_name):
+        if existing_kind != 'drug':
+            conn.execute("UPDATE drug SET kind = 'drug' WHERE id = ?", (drug_id,))
+        return 'drug'
+    if existing_kind == incoming_kind or existing_kind == 'drug':
+        return existing_kind
+    conn.execute("UPDATE drug SET kind = 'drug' WHERE id = ?", (drug_id,))
+    logger.warning(
+        "Drug %r reused with conflicting kind %r (was %r); setting kind to 'drug'",
+        drug_name, incoming_kind, existing_kind,
+    )
+    return 'drug'
+
 
 def get_or_create_drug_id(
     conn: sqlite3.Connection,
     project_id: int,
     drug_name: str,
-    drug_cache: dict[str, int],
+    drug_cache: dict[str, tuple[int, str]],
+    kind: str = 'drug',
 ) -> int:
     """Return the drug ID for *drug_name* (lowercased), creating a row if absent."""
     normalized = drug_name.strip().lower()
+    effective_kind = 'drug' if is_internal_formula_component_drug_name(normalized) else kind
+    if effective_kind not in DRUG_KIND_LABELS:
+        accepted = ', '.join(sorted(DRUG_KIND_LABELS))
+        raise ValueError(f'Unsupported drug kind {kind!r}; expected one of: {accepted}')
+
     if normalized in drug_cache:
-        return drug_cache[normalized]
+        drug_id, cached_kind = drug_cache[normalized]
+        if cached_kind != effective_kind and cached_kind != 'drug':
+            resolved_kind = _reconcile_drug_kind(conn, drug_id, normalized, cached_kind, effective_kind)
+            drug_cache[normalized] = (drug_id, resolved_kind)
+        return drug_id
 
     conn.row_factory = sqlite3.Row
     row = conn.execute(
-        'SELECT id, name FROM drug WHERE project_id = ? AND LOWER(name) = ? ORDER BY id LIMIT 1',
+        'SELECT id, name, kind FROM drug WHERE project_id = ? AND LOWER(name) = ? ORDER BY id LIMIT 1',
         (project_id, normalized),
     ).fetchone()
     if row is not None:
-        if row['name'] != normalized:
-            conn.execute('UPDATE drug SET name = ? WHERE id = ?', (normalized, row['id']))
         drug_id = int(row['id'])
-        drug_cache[normalized] = drug_id
+        if row['name'] != normalized:
+            conn.execute('UPDATE drug SET name = ? WHERE id = ?', (normalized, drug_id))
+        resolved_kind = _reconcile_drug_kind(conn, drug_id, normalized, (row['kind'] or 'drug'), effective_kind)
+        drug_cache[normalized] = (drug_id, resolved_kind)
         return drug_id
 
     cur = conn.execute(
-        'INSERT OR IGNORE INTO drug (project_id, name) VALUES (?, ?)',
-        (project_id, normalized),
+        'INSERT OR IGNORE INTO drug (project_id, name, kind) VALUES (?, ?, ?)',
+        (project_id, normalized, effective_kind),
     )
-    if cur.lastrowid:
+    if cur.rowcount == 1 and cur.lastrowid:
         drug_id = int(cur.lastrowid)
-        drug_cache[normalized] = drug_id
+        drug_cache[normalized] = (drug_id, effective_kind)
         return drug_id
 
     row = conn.execute(
-        'SELECT id FROM drug WHERE project_id = ? AND LOWER(name) = ? ORDER BY id LIMIT 1',
+        'SELECT id, kind FROM drug WHERE project_id = ? AND LOWER(name) = ? ORDER BY id LIMIT 1',
         (project_id, normalized),
     ).fetchone()
     drug_id = int(row[0])
-    drug_cache[normalized] = drug_id
+    resolved_kind = _reconcile_drug_kind(conn, drug_id, normalized, (row[1] or 'drug'), effective_kind)
+    drug_cache[normalized] = (drug_id, resolved_kind)
     return drug_id
 
 
@@ -59,19 +99,30 @@ def consolidate_drug_names_to_lowercase(conn: sqlite3.Connection, project_id: in
     conn.row_factory = sqlite3.Row
     groups = conn.execute(
         'SELECT LOWER(name) AS normalized_name FROM drug WHERE project_id = ? '
-        'GROUP BY LOWER(name) HAVING COUNT(*) > 1',
+        'GROUP BY LOWER(name) HAVING COUNT(*) > 1 ORDER BY normalized_name',
         (project_id,),
     ).fetchall()
 
     for group in groups:
         normalized = group['normalized_name']
         rows = conn.execute(
-            'SELECT id, alias, pubchem_cid, pubchem_url, description, structure_url '
+            'SELECT id, alias, pubchem_cid, pubchem_url, description, structure_url, kind '
             'FROM drug WHERE project_id = ? AND LOWER(name) = ? ORDER BY id',
             (project_id, normalized),
         ).fetchall()
         keep_row = dict(rows[0])
         keep_id = int(keep_row['id'])
+        distinct_kinds = {(row['kind'] or 'drug') for row in rows}
+        if is_internal_formula_component_drug_name(normalized):
+            if (keep_row['kind'] or 'drug') != 'drug':
+                conn.execute("UPDATE drug SET kind = 'drug' WHERE id = ?", (keep_id,))
+        elif len(distinct_kinds) > 1:
+            if (keep_row['kind'] or 'drug') != 'drug':
+                conn.execute("UPDATE drug SET kind = 'drug' WHERE id = ?", (keep_id,))
+            logger.warning(
+                "Merged duplicate drug %r with conflicting kinds (%s); setting kind to 'drug'",
+                normalized, ', '.join(sorted(distinct_kinds)),
+            )
         for row in rows[1:]:
             dup_id = int(row['id'])
             for col in ('alias', 'pubchem_cid', 'pubchem_url', 'description', 'structure_url'):

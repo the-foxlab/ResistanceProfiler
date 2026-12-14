@@ -24,7 +24,7 @@ flowchart TD
 
 ### Build and use one consistent project database
 
-The project database stores internal references, CDS annotations, and curated resistance rules. All later profiling steps are anchored to this database. References and rules are matched during database creation to ensure internal consistency.
+The project database (schema version 5) stores internal references, CDS annotations, curated resistance rules, optional init-time metadata tags (`project.metadata_tags`), and per-agent provenance (`drug.kind` recorded from the rules TSV header: `drug`, `antiviral`, or `antibody`). All later profiling steps are anchored to this database. References and rules are matched during database creation to ensure internal consistency.
 
 ### Input parsing
 
@@ -112,8 +112,8 @@ For the full mathematical derivation, worked examples, the multiallelic-site gen
 
 ### Reporting and exports
 
-- The HTML report is always generated.
-- Optional JSON, PDF, and TSV exports are available via `--export` (repeatable). See [Output Interpretation](output.md) for details.
+- The HTML report is always generated, and both HTML and PDF reports resolve singular/plural display labels (**Antiviral**/**Antivirals**, **Antibody**/**Antibodies**, or neutral **Drug**/**Drugs** for `drug`-headed, empty, or mixed databases) from the database's non-sentinel `drug.kind` values.
+- Optional JSON, PDF, and TSV exports are available via `--export` (repeatable), keeping canonical `drug` field names unchanged for automation. See [Output Interpretation](output.md) for details.
 
 ### Coverage assessment
 

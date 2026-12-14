@@ -51,17 +51,40 @@ def tiny_genbank(tmp_path: Path) -> Path:
 
 class TestHasRulesSchemaAndLoading:
     def test_schema_version_column_and_default_zero(self, tmp_path: Path) -> None:
-        assert PROJECT_SCHEMA_VERSION == 4
+        assert PROJECT_SCHEMA_VERSION == 5
         conn = create_schema(tmp_path / 'fresh.db')
         try:
             cols = {r['name'] for r in conn.execute('PRAGMA table_info(feature)').fetchall()}
             assert 'has_rules' in cols
-            conn.execute('INSERT INTO project (name, schema_version, uuid) VALUES (?, ?, ?)', ('P', 1, str(uuid.uuid4())))
+            project_cols = {r['name'] for r in conn.execute('PRAGMA table_info(project)').fetchall()}
+            assert 'metadata_tags' in project_cols
+            drug_cols = {r['name'] for r in conn.execute('PRAGMA table_info(drug)').fetchall()}
+            assert 'kind' in drug_cols
+            conn.execute('INSERT INTO project (name, schema_version, uuid) VALUES (?, ?, ?)', ('P', 5, str(uuid.uuid4())))
             conn.execute('INSERT INTO reference (project_id, name, length) VALUES (?, ?, ?)', (1, 'refX', 1000))
             conn.execute('INSERT INTO feature (reference_id, name, start, end) VALUES (?, ?, ?, ?)', (1, 'f1', 0, 30))
+            conn.execute('INSERT INTO drug (project_id, name) VALUES (?, ?)', (1, 'druga'))
             assert conn.execute('SELECT has_rules FROM feature WHERE name = ?', ('f1',)).fetchone()['has_rules'] == 0
+            assert conn.execute('SELECT metadata_tags FROM project WHERE id = 1').fetchone()['metadata_tags'] == ''
+            assert conn.execute('SELECT kind FROM drug WHERE name = ?', ('druga',)).fetchone()['kind'] == 'drug'
         finally:
             conn.close()
+
+    def test_schema_4_db_rejected_naming_metadata_tags_and_drug_kind(self, tmp_path: Path) -> None:
+        legacy_db = tmp_path / 'schema4.db'
+        conn = create_schema(legacy_db)
+        try:
+            conn.execute('ALTER TABLE project DROP COLUMN metadata_tags')
+            conn.execute('ALTER TABLE drug DROP COLUMN kind')
+            conn.commit()
+        finally:
+            conn.close()
+
+        with pytest.raises(ValueError, match='Project database schema mismatch') as exc_info:
+            open_project_db(legacy_db)
+        msg = str(exc_info.value)
+        assert 'metadata_tags' in msg
+        assert 'drug: kind' in msg
 
     def test_load_features_filters_to_ruled_only(self, tmp_path: Path) -> None:
         conn = open_project_db(_make_ruled_db(tmp_path / 'filtered.db', ruled=['ruledA'], ruleless=['orphanC']))
@@ -107,9 +130,9 @@ class TestHasRulesOnImport:
     def test_formula_member_rule_flips_flag(self, tmp_path: Path, tiny_genbank: Path) -> None:
         rules_tsv = tmp_path / 'rules.tsv'
         rules_tsv.write_text(textwrap.dedent("""\
-            feature\treference_identifier\tposition\treference\tmutation\tphenotype\tmember_id
-            gag\ttiny_ref\t2\tK\tE\tunknown\tmut_A
-            gag\ttiny_ref\t6\tP\tV\tunknown\tmut_B
+            feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id
+            gag\ttiny_ref\t2\tK\tE\t\tunknown\tmut_A
+            gag\ttiny_ref\t6\tP\tV\t\tunknown\tmut_B
         """))
         formula_tsv = tmp_path / 'formula.tsv'
         formula_tsv.write_text(textwrap.dedent("""\
