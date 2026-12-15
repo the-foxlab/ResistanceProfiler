@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="650" viewBox="0 0 1120 650">
+  <rect x="0" y="0" width="1120" height="650" fill="#ffffff"/>
+  <text x="32.0" y="36.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">Automatic Reference Selection via Inverted minimap2 Alignment</text>
+  <text x="32.0" y="55.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#475569">Aligning rule-backed internal CDS features onto a user query, computing exon-only metrics, and deterministically selecting the best reference</text>
+  <line x1="32.0" y1="66.0" x2="1088.0" y2="66.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <rect x="32.0" y="88.0" width="236.0" height="118.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.0" y="88.0" width="236.0" height="24.0" rx="5.0" fill="#dfeeee" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="32.6" y="106.0" width="234.8" height="6.0" rx="0.0" fill="#dfeeee" stroke="none"/>
+  <line x1="32.0" y1="112.0" x2="268.0" y2="112.0" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="42.0" y="104.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#164e52">1. Query &amp; Ruled Features</text>
+  <text x="43.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• User FASTA / VCF ref record</text>
+  <text x="43.0" y="143.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Load only feature.has_rules = 1</text>
+  <text x="43.0" y="158.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  across all project references</text>
+  <text x="43.0" y="173.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Optional SHA-256 sequence</text>
+  <text x="43.0" y="188.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  cache lookup (header ignored)</text>
+  <rect x="298.0" y="88.0" width="238.0" height="118.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="298.0" y="88.0" width="238.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="298.6" y="106.0" width="236.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="298.0" y1="112.0" x2="536.0" y2="112.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="308.0" y="104.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">2. Inverted mappy Alignment</text>
+  <text x="309.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Index user query once</text>
+  <text x="309.0" y="143.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  (map-ont, k=6, w=3, gap-open 6)</text>
+  <text x="309.0" y="158.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Map each internal CDS → primary</text>
+  <text x="309.0" y="173.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Swap I/D ops &amp; orient CIGAR</text>
+  <text x="309.0" y="188.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  into coding 5′→3′ direction</text>
+  <rect x="566.0" y="88.0" width="240.0" height="118.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>
+  <rect x="566.0" y="88.0" width="240.0" height="24.0" rx="5.0" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="566.6" y="106.0" width="238.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
+  <line x1="566.0" y1="112.0" x2="806.0" y2="112.0" stroke="#334155" stroke-width="1.0"/>
+  <text x="576.0" y="104.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">3. Exon-Only Metrics</text>
+  <text x="577.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Classify junction introns (&gt; 5 nt)</text>
+  <text x="577.0" y="143.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  and strip from CIGAR</text>
+  <text x="577.0" y="158.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• identity = mlen / aligned_exon</text>
+  <text x="577.0" y="173.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• cds_cov  = aligned_exon / |CDS|</text>
+  <text x="577.0" y="188.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• query_cov = (r_en − r_st) / |Q|</text>
+  <rect x="836.0" y="88.0" width="252.0" height="118.0" rx="5.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="836.0" y="88.0" width="252.0" height="24.0" rx="5.0" fill="#dce7f5" stroke="#4a6b9c" stroke-width="1.2"/>
+  <rect x="836.6" y="106.0" width="250.8" height="6.0" rx="0.0" fill="#dce7f5" stroke="none"/>
+  <line x1="836.0" y1="112.0" x2="1088.0" y2="112.0" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="846.0" y="104.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#1e3a5f">4. Rank &amp; Narrow Reference</text>
+  <text x="847.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Rank all matches via match_rank:</text>
+  <text x="847.0" y="143.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  1. identity ↓   2. cds_cov ↓</text>
+  <text x="847.0" y="158.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  3. query_cov ↓  4. name ↑</text>
+  <text x="847.0" y="173.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Pick winning reference_id</text>
+  <text x="847.0" y="188.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Keep only that reference’s hits</text>
+  <line x1="268.0" y1="147.0" x2="292.8" y2="147.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="298.0,147.0 291.2,150.1 291.2,143.9" fill="#334155"/>
+  <line x1="536.0" y1="147.0" x2="560.8" y2="147.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="566.0,147.0 559.2,150.1 559.2,143.9" fill="#334155"/>
+  <line x1="806.0" y1="147.0" x2="830.8" y2="147.0" stroke="#334155" stroke-width="1.5"/>
+  <polygon points="836.0,147.0 829.2,150.1 829.2,143.9" fill="#334155"/>
+  <line x1="32.0" y1="226.0" x2="1088.0" y2="226.0" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="32.0" y="252.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">A</text>
+  <text x="52.0" y="252.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Inverted Mapping Strategy (Query Indexed, CDS Mapped)</text>
+  <rect x="32.0" y="268.0" width="206.0" height="156.0" rx="5.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="43.0" y="287.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="bold" fill="#0f172a">Project DB (has_rules = 1)</text>
+  <rect x="44.0" y="298.0" width="182.0" height="24.0" rx="3.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="135.0" y="313.4" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="bold" fill="#1e3a5f">Ref A: UL30 (CDS)</text>
+  <rect x="44.0" y="328.0" width="182.0" height="24.0" rx="3.0" fill="#eff4fa" stroke="#4a6b9c" stroke-width="1.0"/>
+  <text x="135.0" y="343.4" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="bold" fill="#1e3a5f">Ref A: UL23 (CDS)</text>
+  <rect x="44.0" y="358.0" width="182.0" height="24.0" rx="3.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="135.0" y="373.4" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="bold" fill="#92400e">Ref B: UL30 (CDS)</text>
+  <rect x="44.0" y="388.0" width="182.0" height="24.0" rx="3.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="135.0" y="403.4" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.8" font-weight="bold" fill="#92400e">Ref B: UL23 (CDS)</text>
+  <rect x="292.0" y="268.0" width="212.0" height="156.0" rx="5.0" fill="#eef7f7" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="292.0" y="268.0" width="212.0" height="24.0" rx="5.0" fill="#dfeeee" stroke="#2f7d80" stroke-width="1.2"/>
+  <rect x="292.6" y="286.0" width="210.8" height="6.0" rx="0.0" fill="#dfeeee" stroke="none"/>
+  <line x1="292.0" y1="292.0" x2="504.0" y2="292.0" stroke="#2f7d80" stroke-width="1.0"/>
+  <text x="302.0" y="284.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="bold" fill="#164e52">mappy Query Index</text>
+  <text x="303.0" y="308.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">User consensus or</text>
+  <text x="303.0" y="323.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">VCF reference contig</text>
+  <text x="303.0" y="339.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155"></text>
+  <text x="303.0" y="354.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">Built ONCE per record;</text>
+  <text x="303.0" y="370.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">each short CDS maps</text>
+  <text x="303.0" y="385.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">independently onto it.</text>
+  <line x1="226.0" y1="310.0" x2="287.4" y2="310.0" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="292.0,310.0 286.1,312.7 286.1,307.3" fill="#4a6b9c"/>
+  <line x1="226.0" y1="340.0" x2="287.4" y2="340.0" stroke="#4a6b9c" stroke-width="1.3"/>
+  <polygon points="292.0,340.0 286.1,342.7 286.1,337.3" fill="#4a6b9c"/>
+  <line x1="226.0" y1="370.0" x2="287.4" y2="370.0" stroke="#d97706" stroke-width="1.3"/>
+  <polygon points="292.0,370.0 286.1,372.7 286.1,367.3" fill="#d97706"/>
+  <line x1="226.0" y1="400.0" x2="287.4" y2="400.0" stroke="#d97706" stroke-width="1.3"/>
+  <polygon points="292.0,400.0 286.1,402.7 286.1,397.3" fill="#d97706"/>
+  <rect x="32.0" y="438.0" width="472.0" height="182.0" rx="5.0" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="43.0" y="457.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#0f172a">Scope, Multi-Contig &amp; Cache Invariants</text>
+  <text x="43.0" y="474.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Rules-only alignment: features with has_rules = 0 are never aligned,</text>
+  <text x="43.0" y="490.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  preventing ruleless ORFs from shadowing ruled genes.</text>
+  <text x="43.0" y="507.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Exon-only identity: classified introns are excluded before computing</text>
+  <text x="43.0" y="523.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  identity so spliced genes are not penalised on unspliced queries.</text>
+  <text x="43.0" y="540.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Multi-record VCF mode: reference selection runs independently per</text>
+  <text x="43.0" y="556.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  CHROM; contigs matching zero ruled features are dropped as orphans.</text>
+  <text x="43.0" y="573.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">• Privacy-minimal cache: keyed by SHA-256(sequence) only when</text>
+  <text x="43.0" y="589.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.6" font-weight="normal" fill="#334155">  alignment parameters match defaults (no FASTA header stored).</text>
+  <line x1="524.0" y1="238.0" x2="524.0" y2="622.0" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="546.0" y="252.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">B</text>
+  <text x="566.0" y="252.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#0f172a">Deterministic Ranking (pick_best_reference_id)</text>
+  <rect x="546.0" y="268.0" width="542.0" height="224.0" rx="5.0" fill="#ffffff" stroke="#334155" stroke-width="1.2"/>
+  <text x="557.0" y="287.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#0f172a">Example Primary FeatureMatches Ranked by match_rank</text>
+  <text x="558.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Ref</text>
+  <text x="636.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Feature</text>
+  <text x="712.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Identity</text>
+  <text x="794.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">CDS Cov</text>
+  <text x="874.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Qry Cov</text>
+  <text x="962.0" y="304.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.8" font-weight="bold" fill="#475569">Decision</text>
+  <line x1="556.0" y1="310.0" x2="1078.0" y2="310.0" stroke="#cbd5e1" stroke-width="1.0"/>
+  <rect x="554.0" y="316.0" width="526.0" height="33.0" rx="3.0" fill="#eef8f2" stroke="none"/>
+  <text x="558.0" y="335.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">Ref A</text>
+  <text x="636.0" y="335.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#0f172a">UL30</text>
+  <text x="712.0" y="335.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#0f172a">98.4%</text>
+  <text x="794.0" y="335.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">100.0%</text>
+  <text x="874.0" y="335.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">2.4%</text>
+  <rect x="962.0" y="320.0" width="114.0" height="23.0" rx="3.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="1019.0" y="334.7" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#14532d">#1 WINNER</text>
+  <text x="558.0" y="375.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="bold" fill="#1e3a5f">Ref A</text>
+  <text x="636.0" y="375.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="normal" fill="#0f172a">UL23</text>
+  <text x="712.0" y="375.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="normal" fill="#0f172a">97.1%</text>
+  <text x="794.0" y="375.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">100.0%</text>
+  <text x="874.0" y="375.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#1e293b">0.8%</text>
+  <rect x="962.0" y="360.0" width="114.0" height="23.0" rx="3.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="1019.0" y="374.7" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#14532d">KEPT (Ref A)</text>
+  <text x="558.0" y="415.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#64748b">Ref B</text>
+  <text x="636.0" y="415.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="normal" fill="#64748b">UL30</text>
+  <text x="712.0" y="415.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="normal" fill="#64748b">81.2%</text>
+  <text x="794.0" y="415.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#64748b">99.4%</text>
+  <text x="874.0" y="415.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#64748b">2.4%</text>
+  <rect x="962.0" y="400.0" width="114.0" height="23.0" rx="3.0" fill="#f1f5f9" stroke="#64748b" stroke-width="1.0"/>
+  <text x="1019.0" y="414.7" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#334155">Discarded</text>
+  <text x="558.0" y="455.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.2" font-weight="normal" fill="#64748b">Ref B</text>
+  <text x="636.0" y="455.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="normal" fill="#64748b">UL23</text>
+  <text x="712.0" y="455.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="normal" fill="#64748b">79.5%</text>
+  <text x="794.0" y="455.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#64748b">98.0%</text>
+  <text x="874.0" y="455.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10" font-weight="normal" fill="#64748b">0.8%</text>
+  <rect x="962.0" y="440.0" width="114.0" height="23.0" rx="3.0" fill="#f1f5f9" stroke="#64748b" stroke-width="1.0"/>
+  <text x="1019.0" y="454.7" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.2" font-weight="bold" fill="#334155">Discarded</text>
+  <line x1="817.0" y1="492.0" x2="817.0" y2="508.8" stroke="#1e8449" stroke-width="1.5"/>
+  <polygon points="817.0,514.0 813.9,507.2 820.1,507.2" fill="#1e8449"/>
+  <rect x="546.0" y="514.0" width="542.0" height="106.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="546.0" y="514.0" width="542.0" height="24.0" rx="5.0" fill="#d6efe0" stroke="#1e8449" stroke-width="1.2"/>
+  <rect x="546.6" y="532.0" width="540.8" height="6.0" rx="0.0" fill="#d6efe0" stroke="none"/>
+  <line x1="546.0" y1="538.0" x2="1088.0" y2="538.0" stroke="#1e8449" stroke-width="1.0"/>
+  <text x="556.0" y="530.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#14532d">Narrowed Output (select_matches_for_reference)</text>
+  <text x="557.0" y="554.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Single best feature match (Ref A / UL30) determines reference_id = Ref A.</text>
+  <text x="557.0" y="569.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• All aligned ruled features belonging to Ref A (UL30, UL23) are retained.</text>
+  <text x="557.0" y="585.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Matches from other references (Ref B) are discarded before remapping.</text>
+  <text x="557.0" y="600.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Tiebreak key: (-identity, -cds_coverage, -query_coverage, feature.name).</text>
+</svg>
