@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+
+import pytest
+
 from respro.db.models import (
     AnnotatedVariant,
     FeatureRecord,
@@ -10,11 +14,20 @@ from respro.db.models import (
     Publication,
     ResistanceRule,
     ResistanceRuleSet,
+    ResistanceRuleSetMember,
     VariantCall,
 )
-from respro.report.html.tables import build_database_hits_rows as _build_database_hits_rows
+from respro.report.html.main import build_report_context, render_html
+from respro.report.html.tables import (
+    build_database_hits_rows as _build_database_hits_rows,
+)
+from respro.report.html.tables import (
+    build_unconfirmed_formula_hits_rows as _build_unconfirmed_formula_hits_rows,
+)
+from respro.report.non_html_exports import _build_pdf_summary_context
 from respro.report.plots import render_lollipop_plot_bytes
 from tests.conftest import REPO_ROOT, make_profiling_result
+from tests.helpers.db_factory import make_report_db_conn
 
 
 def _make_formula_only_result() -> tuple[ProfilingResult, list[FeatureRecord]]:
@@ -433,3 +446,165 @@ class TestBibliographyRichFormat:
         ctx = _build_database_hits_rows(result)
 
         assert ctx['bibliography'][0]['label'] == 'PMID:12345'
+
+
+class TestUnconfirmedFormulaHitsHtmlReport:
+    """Status column, hover panels, hidden-by-default filter preset, and strict isolation."""
+
+    @staticmethod
+    def _make_unconfirmed_pair_result(
+        *,
+        lower: float,
+        upper: float,
+        forced: float,
+        af_a: float,
+        af_b: float,
+        include_confirmed: bool = False,
+        comment: str = '',
+    ) -> ProfilingResult:
+        ann_a = _make_annotation(_make_variant(pos=3, af=af_a), feature='RT', codon_pos=40, ref_aa='M', alt_aa='L', af_bin='intermediate')
+        ann_b = _make_annotation(_make_variant(pos=15, af=af_b), feature='RT', codon_pos=214, ref_aa='T', alt_aa='Y', af_bin='intermediate')
+        rs_unconf = ResistanceRuleSet(
+            id=10, drug_name='Zidovudine', drug_id=10, phenotype='resistant', score='15',
+            source='Stanford', comment=comment, group_name='tam_combo', logic_expression='(M41L AND T215Y)',
+            publications=[Publication(id=1, doi='10.1/combo', title='TAM Paper', pubmed_id='', raw_input='')],
+            members=[
+                ResistanceRuleSetMember(id=1, rule_set_id=10, feature_name='RT', feature_id=1, reference_identifier='ref', position=40, reference='M', mutation='L', external_id='M41L'),
+                ResistanceRuleSetMember(id=2, rule_set_id=10, feature_name='RT', feature_id=1, reference_identifier='ref', position=214, reference='T', mutation='Y', external_id='T215Y'),
+            ],
+        )
+        unconf_hit = FormulaRuleHit(
+            rule_set=rs_unconf, matched_variants=[ann_a, ann_b], matched_member_ids=['M41L', 'T215Y'],
+            frechet_lower=lower, frechet_upper=upper, forced_fraction=forced,
+            min_cooccurrence_threshold=0.5, confirmed=False,
+            member_frequencies={'M41L': af_a, 'T215Y': af_b}, member_count=2,
+        )
+        annotations = [ann_a, ann_b]
+        if include_confirmed:
+            conf_rule = ResistanceRule(
+                id=1, feature_name='RT', feature_id=1, drug_name='Lamivudine', drug_id=1,
+                reference_identifier='ref', position=183, reference='M', mutation='V',
+                phenotype='resistant', source='Stanford',
+            )
+            ann_c = _make_annotation(
+                _make_variant(pos=27, af=0.95), feature='RT', codon_pos=183, ref_aa='M', alt_aa='V',
+                af_bin='high', rules=[conf_rule],
+            )
+            annotations.append(ann_c)
+        result = make_profiling_result(
+            project_name='HIV', reference_name='ref', sample_name='S1', vcf_name='s1.vcf',
+            total_variants=len(annotations), variants_in_cds=len(annotations),
+            resistance_hits=1 if include_confirmed else 0,
+            annotations=annotations, formula_hits=[],
+        )
+        result.unconfirmed_formula_hits = [unconf_hit]
+        return result
+
+    def test_empty_unconfirmed_emits_zero_extra_dom_or_status_column(self) -> None:
+        rule = _make_single_rule()
+        ann = _make_annotation(_make_variant(), rules=[rule])
+        result = make_profiling_result(
+            project_name='HSV', reference_name='ref', sample_name='S1', vcf_name='s1.vcf',
+            total_variants=1, variants_in_cds=1, resistance_hits=1, annotations=[ann],
+        )
+        ctx = build_report_context(result)
+        html = render_html(result, context=ctx)
+
+        assert ctx['database_hits']['has_unconfirmed'] is False
+        assert ctx['database_hits']['unconfirmed_count'] == 0
+        assert ctx['database_hits']['unconfirmed_rows'] == []
+        assert ctx['database_hits']['table_rows'] == ctx['database_hits']['rows']
+        db_tab_html = html.split('<div id="tab-database-hits"', 1)[1].split('<div id="tab-similarity', 1)[0]
+        assert 'data-filter-group="db-hit-status"' not in db_tab_html
+        assert 'db-hit-status-th' not in db_tab_html
+        assert 'db-hit-row--unconfirmed' not in db_tab_html
+        assert 'data-unconfirmed-hidden-notice' not in db_tab_html
+        assert 'data-unconfirmed-disclaimer' not in db_tab_html
+
+    @pytest.mark.parametrize('include_confirmed', [False, True], ids=['zero_confirmed', 'with_confirmed'])
+    def test_unconfirmed_hits_preserve_strict_isolation_and_render_status_controls(
+        self, include_confirmed: bool,
+    ) -> None:
+        def _attach_confirmed_formula(res: ProfilingResult) -> None:
+            rs_conf = ResistanceRuleSet(
+                id=20, drug_name='Tenofovir', drug_id=20, phenotype='resistant',
+                group_name='conf_combo', logic_expression='(M41L AND T215Y)',
+                members=res.unconfirmed_formula_hits[0].rule_set.members,
+            )
+            res.formula_hits = [FormulaRuleHit(
+                rule_set=rs_conf, matched_variants=res.annotations[:2], matched_member_ids=['M41L', 'T215Y'],
+                frechet_lower=0.6, frechet_upper=0.8, forced_fraction=0.75,
+                min_cooccurrence_threshold=0.5, confirmed=True,
+                member_frequencies={'M41L': 0.8, 'T215Y': 0.8}, member_count=2,
+            )]
+
+        with_unconf = self._make_unconfirmed_pair_result(
+            lower=0.0, upper=0.5, forced=0.0, af_a=0.45, af_b=0.50, include_confirmed=include_confirmed,
+        )
+        without_unconf = self._make_unconfirmed_pair_result(
+            lower=0.0, upper=0.5, forced=0.0, af_a=0.45, af_b=0.50, include_confirmed=include_confirmed,
+        )
+        if include_confirmed:
+            _attach_confirmed_formula(with_unconf)
+            _attach_confirmed_formula(without_unconf)
+        without_unconf.unconfirmed_formula_hits = []
+
+        algo_cfg = {'name': 'drug_interpretation', 'method': 'by_phenotype'}
+        with closing(make_report_db_conn(algo_cfg)) as conn:
+            ctx_with = build_report_context(with_unconf, project_conn=conn)
+            ctx_without = build_report_context(without_unconf, project_conn=conn)
+
+        for key in ('header', 'summary', 'all_mutations', 'drugs', 'sequence_features'):
+            assert ctx_with[key] == ctx_without[key]
+        assert _build_pdf_summary_context(with_unconf, ctx_with, None, None, None) == _build_pdf_summary_context(
+            without_unconf, ctx_without, None, None, None,
+        )
+        assert ctx_with['database_hits']['count'] == (2 if include_confirmed else 0)
+        assert ctx_with['database_hits']['has_unconfirmed'] is True
+        assert ctx_with['database_hits']['unconfirmed_count'] == 1
+        assert len(ctx_with['database_hits']['table_rows']) == ctx_with['database_hits']['count'] + 1
+        if not include_confirmed:
+            assert ctx_with['header']['badge_label'] == 'No mutations found in database'
+            assert ctx_with['summary']['db_hits_summary'] == {'total': 0, 'single_rule_hits': 0, 'formula_rule_hits': 0}
+
+        html = render_html(with_unconf, context=ctx_with)
+        assert 'data-filter-group="db-hit-status"' in html
+        assert 'db-hit-status-th' in html
+        assert 'data-status-value="Unconfirmed"' in html
+        assert 'data-freq-value="unconfirmed"' in html
+        assert 'data-unconfirmed-hidden-notice' in html
+        assert 'data-unconfirmed-disclaimer' in html
+        assert 'No guaranteed overlap' in html
+        assert '0–50%' in html
+        assert 'RT: M41L (45%), T215Y (50%)' in html
+        if include_confirmed:
+            assert 'guaranteed overlap: 60%, forced fraction: 75% &ge; 50%' in html
+
+    def test_distinct_unconfirmed_reasons_for_zero_lower_vs_below_threshold(self) -> None:
+        res_zero = self._make_unconfirmed_pair_result(lower=0.0, upper=0.5, forced=0.0, af_a=0.45, af_b=0.50)
+        res_low = self._make_unconfirmed_pair_result(lower=0.2, upper=0.6, forced=1 / 3, af_a=0.60, af_b=0.60)
+
+        row_zero = _build_unconfirmed_formula_hits_rows(res_zero)[0]
+        row_low = _build_unconfirmed_formula_hits_rows(res_low)[0]
+
+        assert row_zero['unconfirmed_reason_code'] == 'no_guaranteed_overlap'
+        assert '0–50%' in row_zero['unconfirmed_reason'] and 'phase unknown' in row_zero['unconfirmed_reason']
+        assert row_zero['af_chip_label'] == '0–50%'
+        assert row_zero['member_summary'] == 'RT: M41L (45%), T215Y (50%)'
+
+        assert row_low['unconfirmed_reason_code'] == 'below_threshold'
+        assert '33.3%' in row_low['unconfirmed_reason'] and '50%' in row_low['unconfirmed_reason']
+        assert '20–60%' in row_low['unconfirmed_reason']
+        assert row_low['af_chip_label'] == '20–60%'
+        assert row_low['member_summary'] == 'RT: M41L (60%), T215Y (60%)'
+
+    def test_drug_kind_label_propagates_to_status_tooltips_and_disclaimer(self) -> None:
+        res = self._make_unconfirmed_pair_result(
+            lower=0.0, upper=0.5, forced=0.0, af_a=0.5, af_b=0.5, include_confirmed=True,
+        )
+        with closing(make_report_db_conn(drug_rows=[('Bamlanivimab', 'antibody')])) as conn:
+            html = render_html(res, project_conn=conn)
+
+        assert 'excluded from antibody assessment' in html
+        assert 'used in antibody assessment' in html
+        assert 'Included in antibody assessment' in html

@@ -1049,7 +1049,7 @@ class TestHtmlRenderingHardeningAndConfig:
     def test_af_thresholds_derived_from_config(self) -> None:
         r = _make_result()
         default_t = build_report_context(r, similarity_high=1, similarity_moderate=0)['thresholds']
-        assert (default_t['af_high_pct'], default_t['af_intermediate_pct'], default_t['af_low_min_pct'], default_t['combination_fraction_pct']) == (75, 25, 1, 66)
+        assert (default_t['af_high_pct'], default_t['af_intermediate_pct'], default_t['af_low_min_pct'], default_t['combination_fraction_pct']) == (75, 25, 1, 50)
 
         cfg_bins = dataclasses.replace(CLI_CONFIG, af_bins=CliAfBinsConfig(high=(0.8, 1.0), intermediate=(0.25, 0.8), low=(0.0, 0.25)))
         t_bins = build_report_context(r, similarity_high=1, similarity_moderate=0, cfg=cfg_bins)['thresholds']

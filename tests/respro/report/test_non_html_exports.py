@@ -10,7 +10,14 @@ from pathlib import Path
 from jinja2 import BaseLoader, Environment
 
 from respro.config.cli_settings import CLI_CONFIG, CliAfBinsConfig
-from respro.db.models import ProfilingResult, Publication, ReferenceGroup
+from respro.db.models import (
+    FormulaRuleHit,
+    ProfilingResult,
+    Publication,
+    ReferenceGroup,
+    ResistanceRuleSet,
+    ResistanceRuleSetMember,
+)
 from respro.db.results import load_run_reference_groups, save_run
 from respro.db.schema import init_results_db
 from respro.report.html.main import build_report_context
@@ -21,6 +28,7 @@ from respro.report.non_html_exports import (
     _load_pdf_template_text,
     export_results,
     write_json,
+    write_tsv,
 )
 from tests.conftest import make_profiling_result
 from tests.helpers.db_factory import make_report_db_conn
@@ -245,3 +253,29 @@ class TestJsonExportAndCrossExportConsistency:
         assert payload_custom['provenance']['config_digest'] != payload_default['provenance']['config_digest']
         assert payload_custom['references'][0]['profiled_feature_names'] == ['gag']
         assert db_groups[0]['profiled_feature_names'] == ['gag']
+
+    def test_write_tsv_is_byte_identical_with_unconfirmed_formula_hits(self, tmp_path: Path) -> None:
+        base_result = _sample_result()
+        with_unconf = _sample_result()
+        rs = ResistanceRuleSet(
+            id=9, drug_name='ComboDrug', drug_id=9, phenotype='resistant',
+            group_name='c1', logic_expression='(M1 AND M2)',
+            members=[
+                ResistanceRuleSetMember(
+                    id=1, rule_set_id=9, feature_name='gag', feature_id=1,
+                    reference_identifier='tiny_ref', position=2, reference='K', mutation='E', external_id='M1',
+                ),
+            ],
+        )
+        with_unconf.unconfirmed_formula_hits = [
+            FormulaRuleHit(
+                rule_set=rs, matched_variants=with_unconf.annotations, matched_member_ids=['M1'],
+                frechet_lower=0.0, frechet_upper=0.5, forced_fraction=0.0,
+                min_cooccurrence_threshold=0.5, confirmed=False,
+                member_frequencies={'M1': 0.5}, member_count=1,
+            ),
+        ]
+
+        tsv_base = write_tsv(base_result, tmp_path / 'base.results.tsv')
+        tsv_unconf = write_tsv(with_unconf, tmp_path / 'unconf.results.tsv')
+        assert tsv_base.read_bytes() == tsv_unconf.read_bytes()

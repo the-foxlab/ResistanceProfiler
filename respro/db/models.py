@@ -370,7 +370,7 @@ class AnnotatedVariant:
 
 @dataclass
 class FormulaRuleHit:
-    """A fired boolean formula rule with its contributing annotations and Fréchet metrics."""
+    """A fired or presence-matched boolean formula rule with its contributing annotations and Fréchet metrics."""
 
     rule_set: ResistanceRuleSet
     matched_variants: list[AnnotatedVariant] = field(default_factory=list)
@@ -378,6 +378,10 @@ class FormulaRuleHit:
     frechet_lower: float = 0.0
     forced_fraction: float = 0.0
     member_count: int = 1
+    frechet_upper: float = 0.0
+    min_cooccurrence_threshold: float | None = None
+    confirmed: bool = True
+    member_frequencies: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """Serialize this formula hit for results persistence and JSON export."""
@@ -408,7 +412,11 @@ class FormulaRuleHit:
             ],
             'matched_member_ids': list(self.matched_member_ids),
             'frechet_lower': self.frechet_lower,
+            'frechet_upper': self.frechet_upper,
             'forced_fraction': self.forced_fraction,
+            'min_cooccurrence_threshold': self.min_cooccurrence_threshold,
+            'confirmed': self.confirmed,
+            'member_frequencies': dict(self.member_frequencies),
             'member_count': self.member_count,
             'matched_variants': [
                 {
@@ -475,6 +483,7 @@ class ProfilingResult:
     coverage_assessed: bool = False
     annotations: list[AnnotatedVariant] = field(default_factory=list)
     formula_hits: list[FormulaRuleHit] = field(default_factory=list)
+    unconfirmed_formula_hits: list[FormulaRuleHit] = field(default_factory=list)
     coverage_gaps: list[CoverageGap] = field(default_factory=list)
     sample_classifications: list[dict] = field(default_factory=list)
     references: list[ReferenceGroup] = field(default_factory=list)

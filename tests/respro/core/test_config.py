@@ -541,7 +541,7 @@ class TestMatchingFrechetEpsilon:
 
 
 class TestMatchingCombinationFraction:
-    """F1: the decoupled [matching] min_cooccurrence_combination_fraction key."""
+    """Decoupled [matching] min_cooccurrence_combination_fraction and [codon] cutoff defaults."""
 
     @staticmethod
     def _write_override(tmp_path, text: str):
@@ -549,28 +549,39 @@ class TestMatchingCombinationFraction:
         p.write_text(text, encoding='utf-8')
         return p
 
-    def test_default_is_two_thirds(self):
-        """The bundled default equals 2/3, mirroring the codon default."""
+    def test_defaults_are_half(self):
+        """Both bundled Fréchet cutoffs default to 0.5 (L >= U - L)."""
         config = _load_cli_config()
-        assert config.matching.min_cooccurrence_combination_fraction == pytest.approx(2 / 3)
+        assert config.matching.min_cooccurrence_combination_fraction == 0.5
+        assert config.codon.min_cooccurrence_codon_fraction == 0.5
 
     def test_override_applies(self, tmp_path):
         """An override [matching] min_cooccurrence_combination_fraction applies."""
         from respro.config.cli_settings import load_config_with_overrides
         p = self._write_override(
-            tmp_path, '[matching]\nmin_cooccurrence_combination_fraction = 0.5\n'
+            tmp_path, '[matching]\nmin_cooccurrence_combination_fraction = 0.75\n'
         )
         cfg = load_config_with_overrides(p)
-        assert cfg.matching.min_cooccurrence_combination_fraction == 0.5
+        assert cfg.matching.min_cooccurrence_combination_fraction == 0.75
 
     def test_codon_key_stays_independent(self, tmp_path):
         """Overriding the combination key must not touch the codon key (decoupled)."""
         from respro.config.cli_settings import load_config_with_overrides
         p = self._write_override(
-            tmp_path, '[matching]\nmin_cooccurrence_combination_fraction = 0.5\n'
+            tmp_path, '[matching]\nmin_cooccurrence_combination_fraction = 0.75\n'
         )
         cfg = load_config_with_overrides(p)
-        assert cfg.codon.min_cooccurrence_codon_fraction == pytest.approx(2 / 3)
+        assert cfg.codon.min_cooccurrence_codon_fraction == 0.5
+
+    def test_matching_key_stays_independent_when_codon_overridden(self, tmp_path):
+        """Overriding the codon key must not touch the combination key (decoupled)."""
+        from respro.config.cli_settings import load_config_with_overrides
+        p = self._write_override(
+            tmp_path, '[codon]\nmin_cooccurrence_codon_fraction = 0.75\n'
+        )
+        cfg = load_config_with_overrides(p)
+        assert cfg.codon.min_cooccurrence_codon_fraction == 0.75
+        assert cfg.matching.min_cooccurrence_combination_fraction == 0.5
 
     def test_tuple_validation_rejects_wrong_length_or_bool_and_accepts_int_for_float(self, tmp_path):
         from respro.config.cli_settings import load_config_with_overrides

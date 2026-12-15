@@ -149,6 +149,92 @@ def _index_best_member_hits(
     return best_ann, best_rule, member_lower
 
 
+def evaluate_formula_rules(
+    annotations: list[AnnotatedVariant],
+    formula_rules: list[ResistanceRuleSet],
+    min_fraction: float,
+    eps: float = DEFAULT_FRECHET_EPS,
+) -> tuple[list[FormulaRuleHit], list[FormulaRuleHit]]:
+    """Evaluate boolean formula rules under Fréchet gating and presence-only fallback.
+
+    Returns ``(confirmed_hits, unconfirmed_hits)``. An unconfirmed candidate is
+    emitted iff Fréchet-gated evaluation is ``False``, presence-only evaluation
+    is ``True``, and positive contributors are non-empty.
+    """
+    if not formula_rules:
+        return [], []
+
+    best_ann_by_member, best_rule_by_member, member_lower = _index_best_member_hits(annotations, eps)
+
+    confirmed_hits: list[FormulaRuleHit] = []
+    unconfirmed_hits: list[FormulaRuleHit] = []
+    for formula in formula_rules:
+        is_true, contributing_ids, frechet_lower, frechet_upper, forced_fraction = (
+            _evaluate_formula_expression(
+                formula.logic_expression, member_lower, min_fraction, eps, presence_only=False,
+            )
+        )
+        if is_true:
+            matched_ids = sorted(contributing_ids)
+            if len(matched_ids) == 1 and _is_pure_or_expression(formula.logic_expression):
+                # Suppress a pure-OR single-member hit when that atomic rule already fired for this drug.
+                fired_rule = best_rule_by_member.get(matched_ids[0])
+                if (
+                    fired_rule is not None
+                    and not fired_rule.is_internal_formula_component
+                    and fired_rule.drug_id == formula.drug_id
+                ):
+                    continue
+
+            matched_variants = [best_ann_by_member[mid] for mid in matched_ids if mid in best_ann_by_member]
+            member_freqs = {mid: member_lower[mid] for mid in matched_ids if mid in member_lower}
+            confirmed_hits.append(
+                FormulaRuleHit(
+                    rule_set=formula,
+                    matched_variants=matched_variants,
+                    matched_member_ids=matched_ids,
+                    frechet_lower=frechet_lower,
+                    frechet_upper=frechet_upper,
+                    forced_fraction=forced_fraction,
+                    min_cooccurrence_threshold=min_fraction,
+                    confirmed=True,
+                    member_frequencies=member_freqs,
+                    member_count=len(matched_ids),
+                )
+            )
+            continue
+
+        pres_true, pres_ids, pres_lower, pres_upper, pres_ff = _evaluate_formula_expression(
+            formula.logic_expression, member_lower, min_fraction, eps, presence_only=True,
+        )
+        if not pres_true or not pres_ids:
+            continue
+
+        matched_ids = sorted(pres_ids)
+        matched_variants = [best_ann_by_member[mid] for mid in matched_ids if mid in best_ann_by_member]
+        member_freqs = {mid: member_lower[mid] for mid in matched_ids if mid in member_lower}
+        unconfirmed_hits.append(
+            FormulaRuleHit(
+                rule_set=formula,
+                matched_variants=matched_variants,
+                matched_member_ids=matched_ids,
+                frechet_lower=pres_lower,
+                frechet_upper=pres_upper,
+                forced_fraction=pres_ff,
+                min_cooccurrence_threshold=min_fraction,
+                confirmed=False,
+                member_frequencies=member_freqs,
+                member_count=len(matched_ids),
+            )
+        )
+
+    logger.info(
+        'Matched %d confirmed and %d unconfirmed formula rule hit(s) across %d annotation(s)',
+        len(confirmed_hits), len(unconfirmed_hits), len(annotations),
+    )
+    return confirmed_hits, unconfirmed_hits
+
+
 def match_formula_rules(
     annotations: list[AnnotatedVariant],
     formula_rules: list[ResistanceRuleSet],
@@ -156,44 +242,8 @@ def match_formula_rules(
     eps: float = DEFAULT_FRECHET_EPS,
 ) -> list[FormulaRuleHit]:
     """Evaluate Fréchet-gated boolean formula rules against matched atomic member IDs."""
-    if not formula_rules:
-        return []
-
-    best_ann_by_member, best_rule_by_member, member_lower = _index_best_member_hits(annotations, eps)
-
-    hits: list[FormulaRuleHit] = []
-    for formula in formula_rules:
-        is_true, contributing_ids, frechet_lower, forced_fraction = _evaluate_formula_expression(
-            formula.logic_expression, member_lower, min_fraction, eps,
-        )
-        if not is_true:
-            continue
-
-        matched_ids = sorted(contributing_ids)
-        if len(matched_ids) == 1 and _is_pure_or_expression(formula.logic_expression):
-            # Suppress a pure-OR single-member hit when that atomic rule already fired for this drug.
-            fired_rule = best_rule_by_member.get(matched_ids[0])
-            if (
-                fired_rule is not None
-                and not fired_rule.is_internal_formula_component
-                and fired_rule.drug_id == formula.drug_id
-            ):
-                continue
-
-        matched_variants = [best_ann_by_member[mid] for mid in matched_ids if mid in best_ann_by_member]
-        hits.append(
-            FormulaRuleHit(
-                rule_set=formula,
-                matched_variants=matched_variants,
-                matched_member_ids=matched_ids,
-                frechet_lower=frechet_lower,
-                forced_fraction=forced_fraction,
-                member_count=len(matched_ids),
-            )
-        )
-
-    logger.info('Matched %d formula rule hit(s) across %d annotation(s)', len(hits), len(annotations))
-    return hits
+    confirmed_hits, _ = evaluate_formula_rules(annotations, formula_rules, min_fraction, eps)
+    return confirmed_hits
 
 
 def _is_pure_or_expression(expression: str) -> bool:
@@ -206,61 +256,65 @@ def _evaluate_formula_expression(
     member_lower: dict[str, float],
     min_fraction: float,
     eps: float,
-) -> tuple[bool, set[str], float, float]:
-    """Evaluate a formula expression AST under Fréchet gating.
+    *,
+    presence_only: bool = False,
+) -> tuple[bool, set[str], float, float, float]:
+    """Evaluate a formula expression AST under Fréchet gating or presence-only mode.
 
-    Returns ``(accepted, contributors, lower, forced_fraction)``.
+    Returns ``(accepted, contributors, lower, upper, forced_fraction)``.
     """
     ast_node, _ = parse_formula_ast(expression)
 
-    def _eval(node: tuple) -> tuple[bool, set[str], float, float]:
+    def _eval(node: tuple) -> tuple[bool, set[str], float, float, float]:
         kind = node[0]
         if kind == 'ATOM':
             token = node[1]
             lower = member_lower.get(token, 0.0)
             is_true = lower > eps
-            return is_true, ({token} if is_true else set()), lower, 1.0
+            return is_true, ({token} if is_true else set()), lower, lower, (1.0 if is_true else 0.0)
 
         if kind == 'NOT':
-            val, _, _, _ = _eval(node[1])
-            return (not val), set(), 0.0, 0.0
+            val, _, _, _, _ = _eval(node[1])
+            return (not val), set(), 0.0, 0.0, 0.0
 
         results = [_eval(child) for child in node[1]]
 
         if kind == 'AND':
-            if not all(val for val, _, _, _ in results):
-                return False, set(), 0.0, 0.0
-            contributors = set().union(*(c for _, c, _, _ in results))
+            if not all(val for val, _, _, _, _ in results):
+                return False, set(), 0.0, 0.0, 0.0
+            contributors = set().union(*(c for _, c, _, _, _ in results))
             if not contributors:
-                return True, set(), 0.0, 0.0
+                return True, set(), 0.0, 0.0, 0.0
             q_values = [member_lower.get(mid, 0.0) for mid in contributors]
-            lower, _upper, ff, accepted = frechet_and_bound(q_values, min_fraction, eps)
-            return accepted, (contributors if accepted else set()), lower, ff
+            lower, upper, ff, accepted = frechet_and_bound(q_values, min_fraction, eps)
+            if presence_only:
+                return True, contributors, lower, upper, ff
+            return accepted, (contributors if accepted else set()), lower, upper, ff
 
-        accepted_nodes = [(c, lo, ff) for val, c, lo, ff in results if val]
+        accepted_nodes = [(c, lo, hi, ff) for val, c, lo, hi, ff in results if val]
 
         if kind == 'XOR':
             if len(accepted_nodes) % 2 == 0:
-                return False, set(), 0.0, 0.0
+                return False, set(), 0.0, 0.0, 0.0
             if len(accepted_nodes) == 1:
                 return True, *accepted_nodes[0]
-            union = set().union(*(c for c, _, _ in accepted_nodes))
+            union = set().union(*(c for c, _, _, _ in accepted_nodes))
             if not union:
-                return True, set(), 0.0, 0.0
+                return True, set(), 0.0, 0.0, 0.0
             q_values = [member_lower.get(mid, 0.0) for mid in union]
-            lower, _upper, ff, accepted = frechet_and_bound(q_values, min_fraction, eps)
-            return (True, union, lower, ff) if accepted else (False, set(), 0.0, 0.0)
+            lower, upper, ff, accepted = frechet_and_bound(q_values, min_fraction, eps)
+            if presence_only:
+                return True, union, lower, upper, ff
+            return (True, union, lower, upper, ff) if accepted else (False, set(), 0.0, 0.0, 0.0)
 
-        # OR: deterministic winner by highest evaluated branch lower bound, then lexical tie-break.
+        # OR: deterministic winner ranked by (lower, forced_fraction, upper) desc, then lexical member IDs.
         if not accepted_nodes:
-            return False, set(), 0.0, 0.0
-        best_c, best_lo, best_ff = accepted_nodes[0]
-        best_key = tuple(sorted(best_c))
-        for c, lo, ff in accepted_nodes[1:]:
-            key = tuple(sorted(c))
-            if lo > best_lo or (lo == best_lo and key < best_key):
-                best_c, best_lo, best_ff, best_key = c, lo, ff, key
-        return True, best_c, best_lo, best_ff
+            return False, set(), 0.0, 0.0, 0.0
+        best_c, best_lo, best_hi, best_ff = min(
+            accepted_nodes,
+            key=lambda item: (-item[1], -item[3], -item[2], tuple(sorted(item[0]))),
+        )
+        return True, best_c, best_lo, best_hi, best_ff
 
     return _eval(ast_node)
 

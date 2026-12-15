@@ -539,6 +539,44 @@ class TestCompareSecurityAndAccuracyRegression:
             p_bad_bare = _make_result_json(results_dir / 'bad_bare.20260601.results.json', project_db_path=bad_bare)
             assert _build([p_bad_bare], results_dir, project_databases_dir=pd_dir).feature_display_names == {}
 
+    def test_unconfirmed_formula_hits_excluded_from_db_hit_and_non_bool_confirmed_rejected(
+        self, results_dir: Path,
+    ) -> None:
+        mv_a = {'feature': 'gene_a', 'codon_pos': 2, 'ref_aa': 'K', 'alt_aa': 'E'}
+        mv_b = {'feature': 'gene_a', 'codon_pos': 6, 'ref_aa': 'A', 'alt_aa': 'V'}
+        mv_c = {'feature': 'gene_a', 'codon_pos': 10, 'ref_aa': 'T', 'alt_aa': 'Y'}
+        variants = [
+            _variant('gene_a', codon_pos=1, ref_aa='K', alt_aa='E', allele_freq=0.5, rule_match=0),
+            _variant('gene_a', codon_pos=5, ref_aa='A', alt_aa='V', allele_freq=0.9, rule_match=0),
+            _variant('gene_a', codon_pos=9, ref_aa='T', alt_aa='Y', allele_freq=0.9, rule_match=0),
+        ]
+        p = _make_result_json(
+            results_dir / 's1.20260601.results.json',
+            sample_name='s1',
+            variant_result=variants,
+            formula_rule_hit=[
+                {'id': None, 'hit_json': json.dumps({'drug': 'D1', 'confirmed': False, 'matched_variants': [mv_a]})},
+                {'id': None, 'hit_json': json.dumps({'drug': 'D2', 'confirmed': True, 'matched_variants': [mv_b]})},
+                {'id': None, 'hit_json': json.dumps({'drug': 'D3', 'matched_variants': [mv_c]})},
+            ],
+        )
+        res = _build([p], results_dir)
+        by_label = {m.label: cell.db_hit for m, cell in zip(res.mutations, res.matrix[0], strict=True)}
+        assert by_label['K2E'] is False
+        assert by_label['A6V'] is True
+        assert by_label['T10Y'] is True
+
+        p_bad = _make_result_json(
+            results_dir / 'bad.20260602.results.json',
+            sample_name='bad',
+            variant_result=variants,
+            formula_rule_hit=[
+                {'id': None, 'hit_json': json.dumps({'drug': 'D1', 'confirmed': 'false', 'matched_variants': [mv_a]})},
+            ],
+        )
+        with pytest.raises(ValueError, match='confirmed must be a boolean'):
+            _build([p_bad], results_dir)
+
 
 # ---------------------------------------------------------------------------
 # Endpoint-level tests

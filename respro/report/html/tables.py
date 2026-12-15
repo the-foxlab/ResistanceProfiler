@@ -9,6 +9,7 @@ from respro.config.cli_settings import CLI_CONFIG, CliConfig
 from respro.core.annotation import CONSEQUENCE_LABELS, classify_similarity
 from respro.db.models import (
     AnnotatedVariant,
+    FormulaRuleHit,
     ProfilingResult,
     ResistanceRule,
     ResistanceRuleSetMember,
@@ -77,6 +78,136 @@ def build_all_mutations_rows(
     return rows
 
 
+def _format_pct_num(value: float) -> str:
+    """Format a 0..1 fraction as a compact percentage number without trailing ``.0``."""
+    rounded = round(max(0.0, value) * 100.0, 1)
+    if rounded == int(rounded):
+        return str(int(rounded))
+    return f'{rounded:.1f}'
+
+
+def _format_pct(value: float) -> str:
+    """Format a 0..1 fraction as a compact percentage string (e.g. ``50%``, ``33.3%``)."""
+    return f'{_format_pct_num(value)}%'
+
+
+def _format_member_summary(feature_to_muts: Mapping[str, list[str]]) -> str:
+    """Join per-feature mutation frequency strings as ``Feature: M1 (45%), M2 (50%)``."""
+    return '; '.join(f'{feature}: {", ".join(muts)}' for feature, muts in feature_to_muts.items())
+
+
+def _collect_formula_member_groups(
+    formula_hit: FormulaRuleHit,
+    display_names: Mapping[str, str],
+) -> tuple[dict[str, list[str]], dict[str, list[str]], str]:
+    """Pair formula members to variants and group plain and AF-annotated AA labels by feature."""
+    rs = formula_hit.rule_set
+    members_by_ext = {m.external_id: m for m in rs.members if m.external_id}
+    feature_to_muts: dict[str, list[str]] = {}
+    feature_to_muts_with_af: dict[str, list[str]] = {}
+    first_chrom = formula_hit.matched_variants[0].variant.chrom if formula_hit.matched_variants else ''
+    paired: list[tuple[str | None, AnnotatedVariant]] = (
+        list(zip(formula_hit.matched_member_ids, formula_hit.matched_variants))
+        if len(formula_hit.matched_member_ids) == len(formula_hit.matched_variants)
+        else [(None, ann) for ann in formula_hit.matched_variants]
+    )
+    for mid, ann in paired:
+        feature = display_names.get(ann.feature_name, ann.feature_name)
+        eff_alt = _resolve_formula_member_alt(ann, mid, members_by_ext)
+        aa_change = (
+            f'{ann.ref_aa}{ann.codon_pos + 1}{eff_alt}'
+            if ann.ref_aa and eff_alt
+            else ann.feature_name
+        )
+        member_freq = (
+            formula_hit.member_frequencies[mid]
+            if mid is not None and mid in formula_hit.member_frequencies
+            else ann.variant.allele_freq
+        )
+        feature_to_muts.setdefault(feature, []).append(aa_change)
+        feature_to_muts_with_af.setdefault(feature, []).append(f'{aa_change} ({_format_pct(member_freq)})')
+    return feature_to_muts, feature_to_muts_with_af, first_chrom
+
+
+def build_unconfirmed_formula_hits_rows(
+    result: ProfilingResult,
+    display_names: dict[str, str] | None = None,
+    metric_thresholds: dict[str, tuple[float, float] | None] | None = None,
+    drug_class_map: dict[str, str] | None = None,
+    drug_alias_map: dict[str, str] | None = None,
+    reference_name_by_chrom: dict[str, str] | None = None,
+    cfg: CliConfig = CLI_CONFIG,
+) -> list[dict]:
+    """Build display rows for unconfirmed combinatorial formula candidates (informational only)."""
+    names = display_names or {}
+    class_map = drug_class_map or {}
+    alias_map = drug_alias_map or {}
+    ref_by_chrom = reference_name_by_chrom or {}
+    eps = float(cfg.matching.frechet_epsilon)
+    default_threshold = float(cfg.matching.min_cooccurrence_combination_fraction)
+    rows: list[dict] = []
+
+    for formula_hit in result.unconfirmed_formula_hits:
+        rs = formula_hit.rule_set
+        _, feature_to_muts_with_af, first_chrom = _collect_formula_member_groups(formula_hit, names)
+
+        lower = formula_hit.frechet_lower
+        upper = formula_hit.frechet_upper
+        forced = formula_hit.forced_fraction
+        threshold = (
+            formula_hit.min_cooccurrence_threshold
+            if formula_hit.min_cooccurrence_threshold is not None
+            else default_threshold
+        )
+        upper_num = _format_pct_num(upper)
+        if lower <= eps:
+            range_label = f'0–{upper_num}%'
+            reason_code = 'no_guaranteed_overlap'
+            reason = f'No guaranteed overlap — possible co-occurrence: 0–{upper_num}% (phase unknown)'
+        else:
+            lower_num = _format_pct_num(lower)
+            range_label = f'{lower_num}–{upper_num}%'
+            reason_code = 'below_threshold'
+            reason = (
+                f'Below co-occurrence threshold — forced fraction {_format_pct(forced)} < '
+                f'{_format_pct(threshold)} (possible co-occurrence: {lower_num}–{upper_num}%)'
+            )
+
+        rows.append({
+            'drug_key': rs.drug_name,
+            'drug': format_drug_name_with_alias(rs.drug_name, alias_map),
+            'drug_class': class_map.get(rs.drug_name.strip().lower(), ''),
+            'mutation_groups': [{'feature': f, 'muts': muts} for f, muts in feature_to_muts_with_af.items()],
+            'metrics': build_rule_metrics(
+                rs.phenotype, rs.clinical_phenotype,
+                rs.ic50, rs.fold_ic50, rs.score,
+                thresholds=metric_thresholds,
+            ),
+            'af_bin': 'unconfirmed',
+            'af_chip_label': range_label,
+            'source': rs.source,
+            'comment': rs.comment,
+            'reference_name': ref_by_chrom.get(first_chrom, ''),
+            'status': 'Unconfirmed',
+            'is_unconfirmed': True,
+            'confirmation_kind': 'unconfirmed',
+            'unconfirmed_reason_code': reason_code,
+            'unconfirmed_reason': reason,
+            'member_summary': _format_member_summary(feature_to_muts_with_af),
+            'frechet_lower_pct': _format_pct(lower),
+            'frechet_upper_pct': _format_pct(upper),
+            'forced_fraction_pct': _format_pct(forced),
+            'threshold_pct': _format_pct(threshold),
+            '_raw_pubs': list(rs.publications),
+        })
+
+    rows.sort(key=lambda r: (
+        r['drug'].lower(),
+        [(g['feature'], g['muts']) for g in r['mutation_groups']],
+    ))
+    return rows
+
+
 def build_database_hits_rows(
     result: ProfilingResult,
     project_conn: sqlite3.Connection | None = None,
@@ -87,11 +218,17 @@ def build_database_hits_rows(
     reference_name_by_chrom: dict[str, str] | None = None,
     cfg: CliConfig = CLI_CONFIG,
 ) -> dict:
-    """Build rows, visibility flags, and deduplicated bibliography for the Database Hits tab."""
+    """Build rows, visibility flags, and deduplicated bibliography for the Database Hits tab.
+
+    ``rows`` and ``count`` are strictly confirmed-only; unconfirmed combinatorial
+    candidates are exposed via ``unconfirmed_rows``, ``unconfirmed_count``,
+    ``has_unconfirmed``, and unified ``table_rows``.
+    """
     names = display_names or {}
     class_map = drug_class_map or {}
     alias_map = drug_alias_map or {}
     ref_by_chrom = reference_name_by_chrom or {}
+    default_threshold = float(cfg.matching.min_cooccurrence_combination_fraction)
     rows: list[dict] = []
 
     for ann in result.cds_annotations:
@@ -125,28 +262,20 @@ def build_database_hits_rows(
                 'source': rule.source,
                 'comment': rule.comment,
                 'reference_name': ref_by_chrom.get(ann.variant.chrom, ''),
+                'status': 'Confirmed',
+                'is_unconfirmed': False,
+                'confirmation_kind': 'single',
                 '_raw_pubs': list(rule.publications),
             })
 
     for formula_hit in result.formula_hits:
         rs = formula_hit.rule_set
-        members_by_ext = {m.external_id: m for m in rs.members if m.external_id}
-        feature_to_muts: dict[str, list[str]] = {}
-        first_chrom = formula_hit.matched_variants[0].variant.chrom if formula_hit.matched_variants else ''
-        paired: list[tuple[str | None, AnnotatedVariant]] = (
-            list(zip(formula_hit.matched_member_ids, formula_hit.matched_variants))
-            if len(formula_hit.matched_member_ids) == len(formula_hit.matched_variants)
-            else [(None, ann) for ann in formula_hit.matched_variants]
+        feature_to_muts, feature_to_muts_with_af, first_chrom = _collect_formula_member_groups(formula_hit, names)
+        threshold = (
+            formula_hit.min_cooccurrence_threshold
+            if formula_hit.min_cooccurrence_threshold is not None
+            else default_threshold
         )
-        for mid, ann in paired:
-            feature = names.get(ann.feature_name, ann.feature_name)
-            eff_alt = _resolve_formula_member_alt(ann, mid, members_by_ext)
-            aa_change = (
-                f'{ann.ref_aa}{ann.codon_pos + 1}{eff_alt}'
-                if ann.ref_aa and eff_alt
-                else ann.feature_name
-            )
-            feature_to_muts.setdefault(feature, []).append(aa_change)
         rows.append({
             'drug_key': rs.drug_name,
             'drug': format_drug_name_with_alias(rs.drug_name, alias_map),
@@ -161,6 +290,13 @@ def build_database_hits_rows(
             'source': rs.source,
             'comment': rs.comment,
             'reference_name': ref_by_chrom.get(first_chrom, ''),
+            'status': 'Confirmed',
+            'is_unconfirmed': False,
+            'confirmation_kind': 'formula',
+            'member_summary': _format_member_summary(feature_to_muts_with_af),
+            'frechet_lower_pct': _format_pct(formula_hit.frechet_lower),
+            'forced_fraction_pct': _format_pct(formula_hit.forced_fraction),
+            'threshold_pct': _format_pct(threshold),
             '_raw_pubs': list(rs.publications),
         })
 
@@ -171,15 +307,29 @@ def build_database_hits_rows(
         r['drug'].lower(),
         [(g['feature'], g['muts']) for g in r['mutation_groups']],
     ))
-    bibliography = attach_citations(rows)
+    unconfirmed_rows = build_unconfirmed_formula_hits_rows(
+        result,
+        display_names=names,
+        metric_thresholds=metric_thresholds,
+        drug_class_map=class_map,
+        drug_alias_map=alias_map,
+        reference_name_by_chrom=ref_by_chrom,
+        cfg=cfg,
+    )
+    table_rows = [*rows, *unconfirmed_rows]
+    bibliography = attach_citations(table_rows)
 
     return {
         'rows': rows,
         'count': len(rows),
-        'has_publications': any(row['pub_citations'] for row in rows),
-        'has_drug_class': bool(drug_class_map) and any(row.get('drug_class') for row in rows),
-        'has_comments': any(row.get('comment') for row in rows),
-        **metric_flags_for_rows(rows),
+        'unconfirmed_rows': unconfirmed_rows,
+        'unconfirmed_count': len(unconfirmed_rows),
+        'has_unconfirmed': bool(unconfirmed_rows),
+        'table_rows': table_rows,
+        'has_publications': any(row['pub_citations'] for row in table_rows),
+        'has_drug_class': bool(drug_class_map) and any(row.get('drug_class') for row in table_rows),
+        'has_comments': any(row.get('comment') for row in table_rows),
+        **metric_flags_for_rows(table_rows),
         'bibliography': bibliography,
         'info_icon': load_svg_data_url('info.svg'),
         'search_icon': load_svg_data_url('search.svg'),
@@ -250,6 +400,9 @@ def _build_effect_as_resistant_rows(
             'source': 'Metadata algorithm',
             'comment': f'{label} interpreted as resistant by metadata algorithm ({ann.feature_name}, {ref_label}).',
             'reference_name': reference_name_by_chrom.get(ann.variant.chrom, ''),
+            'status': 'Confirmed',
+            'is_unconfirmed': False,
+            'confirmation_kind': 'metadata',
             '_raw_pubs': [],
         })
     return rows

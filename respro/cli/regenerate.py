@@ -31,6 +31,7 @@ from respro.db.results import (
     project_content_hash,
     reconstruct_annotations,
     reconstruct_formula_rule_hits,
+    reconstruct_unconfirmed_formula_hits,
     validate_project_fingerprint_match,
 )
 from respro.db.results import project_fingerprint as compute_project_fingerprint
@@ -174,6 +175,7 @@ def regenerate(
         af_bins = (cfg.af_bins_fasta if is_fasta_mode else cfg.af_bins).as_dict()
         annotations = assign_af_bins(reconstruct_annotations(variant_rows), bins=af_bins)
         formula_hits = reconstruct_formula_rule_hits(formula_rows, annotations)
+        unconfirmed_formula_hits = reconstruct_unconfirmed_formula_hits(formula_rows, annotations)
         references, all_features, all_rules, all_rule_feature_names, primary_organism = (
             reconstruct_reference_groups(project_conn, run_dict, variant_rows, reference_groups)
         )
@@ -191,6 +193,7 @@ def regenerate(
             coverage_assessed=bool(run_dict.get('coverage_assessed', 0)) or is_fasta_mode,
             annotations=annotations,
             formula_hits=formula_hits,
+            unconfirmed_formula_hits=unconfirmed_formula_hits,
             coverage_gaps=coverage_gaps,
             sample_classifications=sample_classifications,
             references=references,

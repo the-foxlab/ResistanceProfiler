@@ -256,7 +256,7 @@ class TestAnnotateVariantsForward:
             assert gg.lower == pytest.approx(0.70)
 
     def test_does_not_combine_when_af_is_exactly_threshold(self, tiny_feature, tiny_ref_seq):
-        """Co-codon SNPs at 0.90/0.70: both-carried GGA forced=0.857 > 2/3 -> accepted,
+        """Co-codon SNPs at 0.90/0.70: both-carried GGA forced=0.857 >= 0.5 -> accepted,
         so the combined event IS emitted (2 per-SNP rows with combined_states).
         The old 0.75 strict-threshold gate is gone; Fréchet decides."""
         variants = [
@@ -273,13 +273,13 @@ class TestAnnotateVariantsForward:
             assert any(s.alt_codon == 'GGA' for s in ann.combined_states)
 
     def test_does_not_combine_when_any_snp_is_low_af(self, tiny_feature, tiny_ref_seq):
-        """Co-codon SNPs at 0.90/0.20: both-carried rejected (forced=0.5), but the
-        pos3 solo GAA(E) is accepted (lower=0.70 forced=0.875) -> combined event
-        still emitted; pos4 solo AGA(R) rejected (lower=0). No member at 1.0 so no
-        forced replacement; pos4 keeps own single AGA(R)."""
+        """Co-codon SNPs at 0.90/0.15: both-carried rejected (L=0.05, U=0.15, forced=1/3 < 0.5),
+        but pos3 solo GAA(E) is accepted (lower=0.75, upper=0.85, forced=15/17 >= 0.5) ->
+        combined event still emitted; pos4 solo AGA(R) rejected (lower=0). No member at 1.0
+        so no forced replacement; pos4 keeps own single AGA(R)."""
         variants = [
             VariantCall(chrom='ref', pos=3, ref='A', alt='G', allele_freq=0.90, depth=100),
-            VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.20, depth=100),
+            VariantCall(chrom='ref', pos=4, ref='A', alt='G', allele_freq=0.15, depth=100),
         ]
 
         results = annotate_variants(variants, [tiny_feature])
@@ -288,6 +288,8 @@ class TestAnnotateVariantsForward:
         for ann in results:
             assert ann.is_combined_codon_event is True
             assert ann.combined_member_count == 2
+        # both-carried GGA(G) is rejected (forced=1/3 < 0.5)
+        assert not any(s.alt_codon == 'GGA' for s in by_pos[3].combined_states)
         # pos3 solo GAA(E) accepted -> in its combined_states
         assert any(s.alt_codon == 'GAA' for s in by_pos[3].combined_states)
         # pos4 solo AGA(R) rejected, not forced -> single stays AGA, not in combined_states
@@ -1524,22 +1526,32 @@ class TestPerSnpCombinedStates:
         assert t_member.single_exchange_aa_freq == pytest.approx(0.5)
 
     def test_min_fraction_from_config_used(self) -> None:
-        """The acceptance threshold flows from CLI_CONFIG.codon.min_cooccurrence_codon_fraction."""
+        """The acceptance threshold flows from CLI_CONFIG.codon.min_cooccurrence_codon_fraction (0.5)."""
         from respro.config.cli_settings import CLI_CONFIG
 
         feature = self._aag_feature()
-        # 0.70/0.70: both-carried lower=0.40 upper=0.70 forced=0.571 -> rejected at 2/3.
-        variants = [
+        assert CLI_CONFIG.codon.min_cooccurrence_codon_fraction == 0.5
+
+        # 0.70/0.70: both-carried lower=0.40 upper=0.70 forced=4/7≈0.571 -> accepted at 0.5.
+        passing_variants = [
             VariantCall(chrom='c', pos=4, ref='A', alt='T', allele_freq=0.70, depth=100),
             VariantCall(chrom='c', pos=5, ref='G', alt='T', allele_freq=0.70, depth=100),
         ]
-        results = annotate_variants(variants, [feature])
-        assert len(results) == 2
-        by_pos = self._by_pos(results)
-        # No accepted combined states -> combined_states empty, singles kept.
-        assert by_pos[4].combined_states == []
-        assert by_pos[5].combined_states == []
-        assert CLI_CONFIG.codon.min_cooccurrence_codon_fraction == pytest.approx(2 / 3)
+        passing_results = annotate_variants(passing_variants, [feature])
+        assert len(passing_results) == 2
+        passing_by_pos = self._by_pos(passing_results)
+        assert any(s.accepted and s.alt_codon == 'ATT' for s in passing_by_pos[4].combined_states)
+
+        # 0.60/0.60: both-carried lower=0.20 upper=0.60 forced=1/3 -> rejected at 0.5.
+        failing_variants = [
+            VariantCall(chrom='c', pos=4, ref='A', alt='T', allele_freq=0.60, depth=100),
+            VariantCall(chrom='c', pos=5, ref='G', alt='T', allele_freq=0.60, depth=100),
+        ]
+        failing_results = annotate_variants(failing_variants, [feature])
+        assert len(failing_results) == 2
+        failing_by_pos = self._by_pos(failing_results)
+        assert failing_by_pos[4].combined_states == []
+        assert failing_by_pos[5].combined_states == []
 
 
 class TestSingleExchangeLower:
@@ -1642,7 +1654,7 @@ class TestCombinedSnpFallbackNoMemberStateAccepted:
     def test_low_af_pair_falls_back_to_singles(self) -> None:
         """Two SNPs at 0.037/0.035 in one codon: the double-ALT state has
         lower=0 (rejected), the single states have lower~0.002 but
-        forced_fraction << 2/3 (rejected). Only the ref state is accepted.
+        forced_fraction << 0.5 (rejected). Only the ref state is accepted.
         The codon must fall back to single-SNP annotations."""
         feature = TestPerSnpCombinedStates._aag_feature()
         variants = [
@@ -1659,7 +1671,7 @@ class TestCombinedSnpFallbackNoMemberStateAccepted:
         assert by_pos[5].single_exchange_aa_freq == pytest.approx(0.035)
 
     def test_medium_af_pair_with_accepted_combined_stays_combined(self) -> None:
-        """Sanity check: 0.8/0.8 pair (double-ALT lower=0.6, ff=0.75 >= 2/3)
+        """Sanity check: 0.8/0.8 pair (double-ALT lower=0.6, ff=0.75 >= 0.5)
         does NOT fall back — the combined event is reported."""
         feature = TestPerSnpCombinedStates._aag_feature()
         variants = [
@@ -1958,22 +1970,43 @@ class TestFrechetProperties:
         # surfaced via CLI_CONFIG.codon.min_cooccurrence_codon_fraction.
         from respro.config.cli_settings import CLI_CONFIG
 
-        assert CLI_CONFIG.codon.min_cooccurrence_codon_fraction == pytest.approx(2 / 3)
+        assert CLI_CONFIG.codon.min_cooccurrence_codon_fraction == 0.5
 
-        states = _compute_codon_frechet_states(
+        # 2-way: 0.70/0.70 -> lower=0.40, upper=0.70, forced=4/7 ≈ 0.571 >= 0.5 -> accepted
+        states_pass_2 = _compute_codon_frechet_states(
             _frechet_specs([(0, 'T', 0.70), (1, 'T', 0.70)]), ref_codon='AAA',
             min_fraction=CLI_CONFIG.codon.min_cooccurrence_codon_fraction,
         )
-        # 2/3 -> forced ~0.571 -> rejected
-        assert _state(states, 'TTA').accepted is False
+        assert _state(states_pass_2, 'TTA').accepted is True
+
+        # 2-way: 0.60/0.60 -> lower=0.20, upper=0.60, forced=1/3 < 0.5 -> rejected
+        states_fail_2 = _compute_codon_frechet_states(
+            _frechet_specs([(0, 'T', 0.60), (1, 'T', 0.60)]), ref_codon='AAA',
+            min_fraction=CLI_CONFIG.codon.min_cooccurrence_codon_fraction,
+        )
+        assert _state(states_fail_2, 'TTA').accepted is False
+
+        # 3-way: 0.80/0.80/0.80 -> lower=0.40, upper=0.80, forced=0.5 >= 0.5 -> accepted
+        states_pass_3 = _compute_codon_frechet_states(
+            _frechet_specs([(0, 'T', 0.80), (1, 'T', 0.80), (2, 'T', 0.80)]), ref_codon='AAA',
+            min_fraction=CLI_CONFIG.codon.min_cooccurrence_codon_fraction,
+        )
+        assert _state(states_pass_3, 'TTT').accepted is True
+
+        # 3-way: 0.75/0.75/0.75 -> lower=0.25, upper=0.75, forced=1/3 < 0.5 -> rejected
+        states_fail_3 = _compute_codon_frechet_states(
+            _frechet_specs([(0, 'T', 0.75), (1, 'T', 0.75), (2, 'T', 0.75)]), ref_codon='AAA',
+            min_fraction=CLI_CONFIG.codon.min_cooccurrence_codon_fraction,
+        )
+        assert _state(states_fail_3, 'TTT').accepted is False
 
     def test_min_fraction_is_configurable(self):
-        # Passing a looser threshold changes acceptance of a boundary case.
-        states_loose = _compute_codon_frechet_states(
+        # Passing a stricter threshold changes acceptance of a boundary case.
+        states_strict = _compute_codon_frechet_states(
             _frechet_specs([(0, 'T', 0.70), (1, 'T', 0.70)]),
-            ref_codon='AAA', min_fraction=0.50,
+            ref_codon='AAA', min_fraction=2 / 3,
         )
-        assert _state(states_loose, 'TTA').accepted is True
+        assert _state(states_strict, 'TTA').accepted is False
 
 
 class TestFrechetMultiallelic:

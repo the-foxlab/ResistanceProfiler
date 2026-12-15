@@ -547,6 +547,12 @@ def _parse_formula_hit_variants(hit: dict) -> list[dict]:
         return []
     if not isinstance(parsed, dict):
         return []
+    if 'confirmed' in parsed:
+        confirmed = parsed['confirmed']
+        if not isinstance(confirmed, bool):
+            raise ValueError('Invalid report JSON artifact: formula hit confirmed must be a boolean.')
+        if not confirmed:
+            return []
     matched = parsed.get('matched_variants')
     if matched is None:
         return []

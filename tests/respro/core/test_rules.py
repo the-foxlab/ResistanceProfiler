@@ -16,6 +16,7 @@ from respro.core.frechet import frechet_and_bound
 from respro.core.rules import (
     _indel_anchor_mismatch_warning,
     _matches_rule_alleles,
+    evaluate_formula_rules,
     match_formula_rules,
     match_rules,
 )
@@ -23,12 +24,14 @@ from respro.db.models import (
     AnnotatedVariant,
     CodonState,
     FormulaRuleHit,
+    ProfilingResult,
     ResistanceRule,
     ResistanceRuleSet,
     ResistanceRuleSetMember,
 )
 from respro.db.rules_queries import load_rules
 from respro.db.schema import open_project_db
+from respro.report.row_helpers import collect_formula_hit_annotation_ids
 from tests.conftest import TINY_REF_SEQ, write_genbank
 from tests.helpers.models import make_annotation, make_rule, make_variant
 
@@ -478,6 +481,172 @@ class TestMatchFormulaRules:
         assert len(match_formula_rules([_matched_ann(1, 'K', 'E', diff_a)], [_formula_set('(mut_a OR mut_b)', [diff_a, diff_b])], min_fraction=self.MIN_FRACTION)) == 1
         assert len(match_formula_rules([_matched_ann(1, 'K', 'E', real_a)], [_formula_set('(mut_a AND (NOT mut_b))', [real_a, real_b])], min_fraction=self.MIN_FRACTION)) == 1
         assert len(match_formula_rules([_matched_ann(9, 'K', 'Q', internal_c)], [_formula_set('(mut_a OR mut_b OR mut_c)', [real_a, real_b, internal_c])], min_fraction=self.MIN_FRACTION)) == 1
+
+
+class TestEvaluateFormulaRulesUnconfirmed:
+    """Dual Fréchet-gated + presence-only AST evaluation and strict isolation of unconfirmed hits."""
+
+    MIN_FRACTION = 0.5
+
+    @pytest.mark.parametrize(
+        ('expression', 'freqs', 'expect_confirmed_len'),
+        [
+            pytest.param('(mut_a OR mut_b)', {'mut_a': 0.5, 'mut_b': 0.5}, 1, id='pure_or'),
+            pytest.param('(mut_a AND mut_b) OR mut_c', {'mut_a': 0.5, 'mut_b': 0.5, 'mut_c': 0.4}, 1, id='satisfied_or_branch'),
+            pytest.param('NOT (mut_a AND mut_b)', {'mut_a': 0.5, 'mut_b': 0.5}, 1, id='not_of_failed_and'),
+            pytest.param('(mut_a AND mut_b) XOR mut_c', {'mut_a': 0.5, 'mut_b': 0.5, 'mut_c': 0.8}, 1, id='xor_with_satisfied_branch'),
+            pytest.param('(mut_a AND (NOT mut_b))', {'mut_a': 0.5, 'mut_b': 0.5}, 0, id='and_not_blocked'),
+            pytest.param('(mut_a AND (NOT mut_b))', {'mut_a': 0.5}, 1, id='and_not_confirmed'),
+        ],
+    )
+    def test_no_spurious_unconfirmed_candidates(
+        self, expression: str, freqs: dict[str, float], expect_confirmed_len: int,
+    ) -> None:
+        rules = {
+            'mut_a': _formula_rule('mut_a', 'E', rule_id=1, position=1),
+            'mut_b': _formula_rule('mut_b', 'V', rule_id=2, position=5),
+            'mut_c': _formula_rule('mut_c', 'I', rule_id=3, position=9),
+        }
+        anns = [
+            _matched_ann(rules[k].position, 'K', rules[k].mutation, rules[k], effect_lower=v)
+            for k, v in freqs.items()
+        ]
+        formula = _formula_set(expression, list(rules.values()))
+
+        confirmed, unconfirmed = evaluate_formula_rules(anns, [formula], min_fraction=self.MIN_FRACTION)
+
+        assert len(confirmed) == expect_confirmed_len
+        assert unconfirmed == []
+
+    def test_and_with_negation_and_three_way_xor_emit_unconfirmed(self) -> None:
+        ma = _formula_rule('mut_a', 'E', rule_id=1, position=1)
+        mb = _formula_rule('mut_b', 'V', rule_id=2, position=5)
+        mc = _formula_rule('mut_c', 'I', rule_id=3, position=9)
+
+        # A AND B AND NOT C (A=0.5, B=0.5, C absent)
+        anns_ab = [_matched_ann(1, 'K', 'E', ma, effect_lower=0.5), _matched_ann(5, 'A', 'V', mb, effect_lower=0.5)]
+        conf, unconf = evaluate_formula_rules(
+            anns_ab, [_formula_set('(mut_a AND mut_b AND (NOT mut_c))', [ma, mb, mc])], min_fraction=self.MIN_FRACTION,
+        )
+        assert conf == []
+        assert len(unconf) == 1
+        assert unconf[0].matched_member_ids == ['mut_a', 'mut_b']
+        assert unconf[0].frechet_lower == pytest.approx(0.0)
+        assert unconf[0].frechet_upper == pytest.approx(0.5)
+
+        # A XOR B XOR C (0.5/0.5/0.5)
+        anns_abc = [*anns_ab, _matched_ann(9, 'G', 'I', mc, effect_lower=0.5)]
+        conf_x, unconf_x = evaluate_formula_rules(
+            anns_abc, [_formula_set('(mut_a XOR mut_b XOR mut_c)', [ma, mb, mc])], min_fraction=self.MIN_FRACTION,
+        )
+        assert conf_x == []
+        assert len(unconf_x) == 1
+        assert unconf_x[0].matched_member_ids == ['mut_a', 'mut_b', 'mut_c']
+        assert unconf_x[0].frechet_lower == pytest.approx(0.0)
+        assert unconf_x[0].frechet_upper == pytest.approx(0.5)
+        assert unconf_x[0].forced_fraction == pytest.approx(0.0)
+
+    @pytest.mark.parametrize(
+        ('afs', 'expected_winner'),
+        [
+            pytest.param((0.5, 0.5, 0.6, 0.6), ['mut_c', 'mut_d'], id='higher_lower_wins'),
+            pytest.param((0.55, 0.55, 0.6, 0.5), ['mut_c', 'mut_d'], id='higher_forced_fraction_wins'),
+            pytest.param((0.4, 0.4, 0.5, 0.5), ['mut_c', 'mut_d'], id='higher_upper_wins'),
+            pytest.param((0.5, 0.5, 0.5, 0.5), ['mut_a', 'mut_b'], id='lexical_tiebreak'),
+        ],
+    )
+    def test_multi_branch_unconfirmed_or_deterministic_ranking(
+        self, afs: tuple[float, float, float, float], expected_winner: list[str],
+    ) -> None:
+        rules = [
+            _formula_rule('mut_a', 'E', rule_id=1, position=1),
+            _formula_rule('mut_b', 'V', rule_id=2, position=5),
+            _formula_rule('mut_c', 'I', rule_id=3, position=9),
+            _formula_rule('mut_d', 'Q', rule_id=4, position=13),
+        ]
+        anns = [_matched_ann(r.position, 'K', r.mutation, r, effect_lower=af) for r, af in zip(rules, afs, strict=True)]
+        formula = _formula_set('(mut_a AND mut_b) OR (mut_c AND mut_d)', rules)
+        _, unconf = evaluate_formula_rules(anns, [formula], min_fraction=self.MIN_FRACTION)
+        assert unconf[0].matched_member_ids == expected_winner
+
+    def test_combined_codon_member_uses_aa_frequency_not_nt_af(self) -> None:
+        ma = _formula_rule('mut_a', 'E', rule_id=1, position=1)
+        mb = _formula_rule('mut_b', 'V', rule_id=2, position=5)
+        # Combined-codon member has nucleotide AF 0.90 but combined AA frequency 0.55.
+        ann_a = _matched_ann(1, 'K', 'E', ma, effect_lower=0.55, allele_freq=0.90)
+        ann_a.is_combined_codon_event = True
+        ann_b = _matched_ann(5, 'A', 'V', mb, effect_lower=0.60, allele_freq=0.60)
+        confirmed, unconfirmed = evaluate_formula_rules(
+            [ann_a, ann_b], [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION,
+        )
+        assert confirmed == []
+        assert len(unconfirmed) == 1
+        hit = unconfirmed[0]
+        assert hit.frechet_lower == pytest.approx(0.15)
+        assert hit.frechet_upper == pytest.approx(0.55)
+        assert hit.forced_fraction == pytest.approx(0.15 / 0.55)
+        assert hit.member_frequencies == {'mut_a': pytest.approx(0.55), 'mut_b': pytest.approx(0.60)}
+
+    def test_profiling_result_and_helpers_exclude_unconfirmed_hits(self) -> None:
+        ma = _formula_rule('mut_a', 'E', rule_id=1, position=1)
+        mb = _formula_rule('mut_b', 'V', rule_id=2, position=5)
+        ann_a = _matched_ann(1, 'K', 'E', ma, effect_lower=0.5)
+        ann_b = _matched_ann(5, 'A', 'V', mb, effect_lower=0.5)
+        confirmed, unconfirmed = evaluate_formula_rules(
+            [ann_a, ann_b], [_formula_set('(mut_a AND mut_b)', [ma, mb])], min_fraction=self.MIN_FRACTION,
+        )
+        result = ProfilingResult(
+            annotations=[ann_a, ann_b],
+            formula_hits=confirmed,
+            unconfirmed_formula_hits=unconfirmed,
+        )
+        assert result.database_hit_annotations == []
+        assert result.summary_dict()['formula_rule_hits'] == 0
+        assert collect_formula_hit_annotation_ids(result) == set()
+
+    @pytest.mark.parametrize(
+        ('k', 'af', 'expected_confirmed'),
+        [
+            # Analytical boundary at mu=0.5: L/U >= 0.5 <=> L >= U - L <=> f >= 2(k-1)/(2k-1).
+            pytest.param(2, 2 / 3, True, id='k2_exact_boundary_2_3'),
+            pytest.param(2, 0.70, True, id='k2_above_boundary_0_70'),
+            pytest.param(2, 0.60, False, id='k2_below_boundary_0_60'),
+            pytest.param(2, 0.50, False, id='k2_zero_overlap_0_50'),
+            pytest.param(3, 0.80, True, id='k3_exact_boundary_0_80'),
+            pytest.param(3, 0.75, False, id='k3_below_boundary_0_75'),
+            pytest.param(4, 6 / 7, True, id='k4_exact_boundary_6_7'),
+            pytest.param(4, 0.85, False, id='k4_below_boundary_0_85'),
+        ],
+    )
+    def test_analytical_equal_af_boundary_at_default_half_threshold(
+        self, k: int, af: float, expected_confirmed: bool,
+    ) -> None:
+        """Validate closed-form equal-AF boundary f*(k) = 2(k-1)/(2k-1) for mu = 0.5."""
+        from respro.config.cli_settings import CLI_CONFIG
+
+        mu = CLI_CONFIG.matching.min_cooccurrence_combination_fraction
+        assert mu == 0.5
+
+        rules = [_formula_rule(f'm{i}', 'E', rule_id=i + 1, position=i + 1) for i in range(k)]
+        anns = [_matched_ann(i + 1, 'K', 'E', rules[i], effect_lower=af) for i in range(k)]
+        formula = _formula_set(' AND '.join(f'm{i}' for i in range(k)), rules)
+        confirmed, unconfirmed = evaluate_formula_rules(anns, [formula], min_fraction=mu)
+
+        # Independent closed-form Fréchet bounds for equal AFs: L = max(0, k*f - (k-1)), U = f, F = L/U.
+        expected_lower = max(0.0, k * af - (k - 1))
+        expected_upper = af
+        expected_ff = expected_lower / expected_upper if expected_upper > 0 else 0.0
+
+        assert len(confirmed) == (1 if expected_confirmed else 0)
+        assert len(unconfirmed) == (0 if expected_confirmed else 1)
+        assert len(match_formula_rules(anns, [formula], min_fraction=mu)) == len(confirmed)
+        hit = confirmed[0] if expected_confirmed else unconfirmed[0]
+        assert hit.confirmed is expected_confirmed
+        assert hit.min_cooccurrence_threshold == pytest.approx(mu)
+        assert hit.member_frequencies == {f'm{i}': pytest.approx(af) for i in range(k)}
+        assert hit.frechet_lower == pytest.approx(expected_lower, abs=1e-12)
+        assert hit.frechet_upper == pytest.approx(expected_upper, abs=1e-12)
+        assert hit.forced_fraction == pytest.approx(expected_ff, abs=1e-12)
 
 
 class TestRulesCliEndToEnd:

@@ -660,10 +660,11 @@ class TestFormulaEpsilonOverride:
         return project_db, vcf_path, ref_fasta
 
     def test_loosened_epsilon_lets_boundary_formula_fire(self, tmp_path: Path) -> None:
-        """With default eps the AND (0.95, 0.30) fires at ff=0.833 >= 2/3;
+        """With default eps the AND (0.95, 0.30) fires at ff=0.833 >= 0.5;
         raising min_fraction to a value just above ff makes the formula
-        rejected, and the rejection is lifted only by a loosened
-        [matching] frechet_epsilon — proving the override reaches the matcher."""
+        unconfirmed (not confirmed), and confirmation is restored only by a
+        loosened [matching] frechet_epsilon — proving the override reaches the
+        matcher."""
 
         from typer.testing import CliRunner
 
@@ -688,17 +689,18 @@ class TestFormulaEpsilonOverride:
             assert result.exit_code == 0, result.output
             return list(out_dir.glob('*.html'))[0].read_text()
 
-        # ff = 0.25/0.30 = 0.8333...; min_fraction 0.9 rejects under any eps
-        # small enough (0.8333 < 0.9 - eps for eps <= 0.066), so first prove
-        # the boundary: min_fraction 0.834 with default eps rejects, with
-        # eps=0.002 accepts (0.8333 >= 0.834 - 0.002 = 0.832).
+        # ff = 0.25/0.30 = 0.8333...; min_fraction 0.834 with default eps
+        # keeps ComboDrug unconfirmed (0 confirmed hits), while eps=0.002
+        # confirms it (0.8333 >= 0.834 - 0.002 = 0.832).
         boundary = tmp_path / 'boundary.toml'
         boundary.write_text(
             '[matching]\nmin_cooccurrence_combination_fraction = 0.834\n',
             encoding='utf-8',
         )
         html_strict = _run(boundary, 'out_strict')
-        assert 'No mutations found in database for this sample.' in html_strict
+        assert 'No mutations found in database' in html_strict
+        assert 'No confirmed database hits for this sample.' in html_strict
+        assert 'data-status-value="Unconfirmed"' in html_strict
 
         loosened = tmp_path / 'loosened.toml'
         loosened.write_text(
@@ -708,7 +710,9 @@ class TestFormulaEpsilonOverride:
             encoding='utf-8',
         )
         html_loose = _run(loosened, 'out_loose')
-        assert 'No mutations found in database for this sample.' not in html_loose
+        assert 'Mutations found in database' in html_loose
+        assert 'No mutations found in database' not in html_loose
+        assert 'data-status-value="Unconfirmed"' not in html_loose
         assert 'combodrug' in html_loose.lower()
 
     def test_default_run_matches_no_config_run(self, tmp_path: Path) -> None:

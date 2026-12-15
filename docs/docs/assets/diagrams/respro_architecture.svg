@@ -18,7 +18,7 @@
   <rect x="852.6" y="122.0" width="218.8" height="6.0" rx="0.0" fill="#e2e8f0" stroke="none"/>
   <line x1="852.0" y1="128.0" x2="1072.0" y2="128.0" stroke="#334155" stroke-width="1.0"/>
   <text x="862.0" y="120.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="bold" fill="#0f172a">respro/config/</text>
-  <text x="863.0" y="144.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">defaults.toml (μ = 2/3, MAPQ,</text>
+  <text x="863.0" y="144.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">defaults.toml (μ = 0.5, MAPQ,</text>
   <text x="863.0" y="159.5" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  alignment, AF bins, URLs)</text>
   <text x="863.0" y="175.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">cli_settings.py (overrides)</text>
   <rect x="48.0" y="230.0" width="212.0" height="276.0" rx="5.0" fill="#f8fafc" stroke="#334155" stroke-width="1.2"/>

@@ -246,7 +246,7 @@ def write_json(
             ),
             'hit_json': json.dumps(hit.to_dict(), sort_keys=True),
         }
-        for hit in result.formula_hits
+        for hit in (*result.formula_hits, *result.unconfirmed_formula_hits)
     ]
     classification_rows = [
         {

@@ -132,7 +132,7 @@ def _sync_single_run(
     af_bins = CLI_CONFIG.af_bins_fasta.as_dict() if is_fasta_mode else CLI_CONFIG.af_bins.as_dict()
 
     with err_console.status(f'[dim]Re-annotating run #{run_id}…[/dim]'):
-        formula_hits = match_rules_across_references(
+        formula_hits, unconfirmed_formula_hits = match_rules_across_references(
             annotations, references, is_fasta_mode=is_fasta_mode, cfg=CLI_CONFIG,
         )
         annotations = assign_af_bins(annotations, bins=af_bins)
@@ -148,6 +148,7 @@ def _sync_single_run(
             coverage_assessed=bool(run_dict.get('coverage_assessed', 0)) or is_fasta_mode,
             annotations=annotations,
             formula_hits=formula_hits,
+            unconfirmed_formula_hits=unconfirmed_formula_hits,
             coverage_gaps=coverage_gaps,
             references=references,
         )

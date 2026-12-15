@@ -41,10 +41,13 @@ doi_prefixes = ['https://doi.org/', 'http://doi.org/']
 [matching]
 # Fréchet forced-fraction acceptance threshold for formula (combination) rules.
 # A formula AND clause fires only when the guaranteed minimum co-occurrence
-# fraction of its members (Fréchet lower / upper) reaches this value. Same
-# formula as the codon path; numerically equal default but an independent
-# policy knob — change here without touching [codon].
-min_cooccurrence_combination_fraction = 0.6666666666666666
+# fraction of its members (Fréchet lower / upper, L / U) reaches this value.
+# At 0.5 (L / U >= 0.5 <=> L >= U - L), the guaranteed shared portion is at
+# least as large as the maximum possible non-overlap (two-way equal AF boundary
+# f >= 2/3 ≈ 0.667; three-way equal AF boundary f >= 0.8). Same formula as the
+# codon path; numerically equal default but an independent policy knob — change
+# here without touching [codon].
+min_cooccurrence_combination_fraction = 0.5
 # Numerical tolerance for Fréchet-bound acceptance on the formula
 # (combination) path (member lower > eps, forced_fraction >=
 # min_fraction - eps). Independent of the codon-path [codon] frechet_epsilon.
@@ -53,14 +56,14 @@ frechet_epsilon = 1e-9
 [codon]
 # Conservative Fréchet-intersection policy for combining same-codon SNPs into
 # one codon event. A candidate codon state is emitted only when the minimum
-# guaranteed co-occurrence fraction (Fréchet lower / upper) reaches this value.
-# Passing means the guaranteed shared portion is at least twice the potentially
-# unshared portion. This is an explicit conservative interpretation policy, NOT
-# a probability that variants are linked and NOT a phasing estimate. At 2/3,
-# two variants at 0.75/0.75 give a forced fraction of exactly 2/3 ; three-way 
-# combinations require stronger individual frequencies.
+# guaranteed co-occurrence fraction (Fréchet lower / upper, L / U) reaches this
+# value. Passing at 0.5 (L >= U - L) means the guaranteed shared portion is at
+# least as large as the maximum possible non-overlap. This is an explicit
+# conservative interpretation policy, NOT a probability that variants are linked
+# and NOT a phasing estimate. At 0.5, two equal-AF variants satisfy the boundary
+# at f >= 2/3 ≈ 0.667 and three equal-AF variants at f >= 0.8.
 # Independent of any minimum VCF input-frequency filter.
-min_cooccurrence_codon_fraction = 0.6666666666666666
+min_cooccurrence_codon_fraction = 0.5
 # Minimum read mapping quality for BAM-based codon co-occurrence counting.
 # Reads with mapping_quality below this value are excluded when measuring
 # exact same-codon SNP co-occurrence from a BAM file. 20 is the standard
