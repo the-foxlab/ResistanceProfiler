@@ -244,7 +244,7 @@ def _insert_variant_and_formula_rows(
                 _ref_for(fh.matched_variants[0].variant.chrom if fh.matched_variants else ''),
                 json.dumps(fh.to_dict(), sort_keys=True),
             )
-            for fh in result.formula_hits
+            for fh in (*result.formula_hits, *result.unconfirmed_formula_hits)
         ],
     )
 
@@ -697,15 +697,50 @@ def reconstruct_annotations(variant_rows: list[dict]) -> list[AnnotatedVariant]:
     return annotations
 
 
-def reconstruct_formula_rule_hits(
+def _parse_formula_rule_hits(
     formula_rows: list[dict],
     annotations: list[AnnotatedVariant],
 ) -> list[FormulaRuleHit]:
-    """Reconstruct ``FormulaRuleHit`` objects from persisted formula-hit rows."""
+    """Validate and reconstruct all persisted ``FormulaRuleHit`` rows (confirmed and unconfirmed)."""
     hits: list[FormulaRuleHit] = []
     for idx, row in enumerate(formula_rows, start=1):
         ctx = f'formula_rule_hit[{idx}].hit_json'
         payload = _parse_json_field(row.get('hit_json') or '{}', dict, ctx)
+
+        if 'confirmed' not in payload:
+            is_confirmed = True
+        else:
+            raw_confirmed = payload['confirmed']
+            if not isinstance(raw_confirmed, bool):
+                raise ValueError(f'Invalid results JSON: {ctx}.confirmed must be a boolean')
+            is_confirmed = raw_confirmed
+
+        raw_upper = payload.get('frechet_upper')
+        frechet_upper = (
+            0.0 if raw_upper is None else _require_unit_float(raw_upper, f'{ctx}.frechet_upper')
+        )
+
+        raw_threshold = payload.get('min_cooccurrence_threshold')
+        min_threshold = (
+            None
+            if raw_threshold is None
+            else _require_unit_float(raw_threshold, f'{ctx}.min_cooccurrence_threshold')
+        )
+
+        raw_member_freqs = payload.get('member_frequencies')
+        if raw_member_freqs is None:
+            member_frequencies: dict[str, float] = {}
+        elif not isinstance(raw_member_freqs, dict):
+            raise ValueError(f'Invalid results JSON: {ctx}.member_frequencies must be an object')
+        else:
+            member_frequencies = {}
+            for member_key, member_val in raw_member_freqs.items():
+                if not isinstance(member_key, str):
+                    raise ValueError(f'Invalid results JSON: {ctx}.member_frequencies keys must be strings')
+                member_frequencies[member_key] = _require_unit_float(
+                    member_val, f'{ctx}.member_frequencies[{member_key!r}]',
+                )
+
         raw_member_ids = payload.get('matched_member_ids', [])
         if raw_member_ids is None:
             raw_member_ids = []
@@ -719,10 +754,30 @@ def reconstruct_formula_rule_hits(
             matched_variants=_match_formula_variants(matched_variants_raw, annotations, f'{ctx}.matched_variants'),
             matched_member_ids=list(raw_member_ids),
             frechet_lower=_optional_float(payload.get('frechet_lower'), 0.0, f'{ctx}.frechet_lower'),
+            frechet_upper=frechet_upper,
             forced_fraction=_optional_float(payload.get('forced_fraction'), 0.0, f'{ctx}.forced_fraction'),
+            min_cooccurrence_threshold=min_threshold,
+            confirmed=is_confirmed,
+            member_frequencies=member_frequencies,
             member_count=_optional_int(payload.get('member_count'), 1, f'{ctx}.member_count'),
         ))
     return hits
+
+
+def reconstruct_formula_rule_hits(
+    formula_rows: list[dict],
+    annotations: list[AnnotatedVariant],
+) -> list[FormulaRuleHit]:
+    """Reconstruct confirmed ``FormulaRuleHit`` objects from persisted formula-hit rows."""
+    return [hit for hit in _parse_formula_rule_hits(formula_rows, annotations) if hit.confirmed]
+
+
+def reconstruct_unconfirmed_formula_hits(
+    formula_rows: list[dict],
+    annotations: list[AnnotatedVariant],
+) -> list[FormulaRuleHit]:
+    """Reconstruct unconfirmed ``FormulaRuleHit`` objects from persisted formula-hit rows."""
+    return [hit for hit in _parse_formula_rule_hits(formula_rows, annotations) if not hit.confirmed]
 
 
 def _publications_from_payload(items: object, context: str = 'publications') -> list[Publication]:
@@ -964,7 +1019,6 @@ def load_run_from_json(
 
     run_dict.setdefault('project_db_path', '')
     run_dict.setdefault('project_fingerprint', '')
-    run_dict.setdefault('formula_hits', len(formula_rows))
     run_dict.setdefault('status', 'complete')
     references = _require_list_of_dicts(payload, 'references') if 'references' in payload else []
     for idx, ref in enumerate(references, start=1):
@@ -1011,7 +1065,8 @@ def load_run_from_json(
 
     # Exercise the actual reconstruction helpers so upload validation and regenerate share one contract.
     reconstructed = reconstruct_annotations(variant_rows)
-    reconstruct_formula_rule_hits(formula_rows, reconstructed)
+    all_formula_hits = _parse_formula_rule_hits(formula_rows, reconstructed)
+    run_dict.setdefault('formula_hits', sum(1 for hit in all_formula_hits if hit.confirmed))
 
     return run_dict, variant_rows, coverage_gaps, formula_rows, classification_rows
 
@@ -1089,6 +1144,13 @@ def _require_finite_float(val: object, context: str) -> float:
         raise ValueError(f'Invalid results JSON: {context} must be a number') from exc
     if not math.isfinite(parsed):
         raise ValueError(f'Invalid results JSON: {context} must be finite')
+    return parsed
+
+
+def _require_unit_float(val: object, context: str) -> float:
+    parsed = _require_finite_float(val, context)
+    if parsed < 0.0 or parsed > 1.0:
+        raise ValueError(f'Invalid results JSON: {context} must be between 0 and 1')
     return parsed
 
 

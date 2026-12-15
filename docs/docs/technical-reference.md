@@ -765,24 +765,27 @@ ResPro enumerates all $2^k$ candidate codon states (the Cartesian product of
 
 4. The state is **accepted** when $L(S) > \varepsilon$ (numerical tolerance,
    $10^{-9}$) and $F(S) \ge \mu$, where $\mu$ is the minimum co-occurrence
-   fraction (default $2/3$, see below).
+   fraction (default `0.5`, see below).
 
 #### 5.3.3 The acceptance threshold
 
-The threshold $\mu = 2/3$ is an **explicit conservative interpretation policy**.
-Passing means the guaranteed shared portion is at least twice the potentially
-unshared portion:
+The threshold $\mu = 0.5$ is an **explicit conservative interpretation policy**.
+Passing means the guaranteed shared portion is at least as large as the maximum
+possible non-overlap:
 
-$$\frac{L}{U} \ge \frac{2}{3} \implies L \ge 2(1 - F_{\text{unshared}})$$
+$$\frac{L}{U} \ge 0.5 \iff L \ge U - L$$
 
-At $\mu = 2/3$, two variants each at $f = 0.75$ give:
+For $k$ equal-frequency variants at allele frequency $f$, the exact acceptance
+boundary is $f \ge \frac{2(k - 1)}{2k - 1}$:
 
-$$L = \max(0, 0.75 + 0.75 - 1) = 0.5, \quad U = 0.75, \quad F = \frac{0.5}{0.75} = \frac{2}{3}$$
-
-This is exactly at the acceptance boundary. Three-way combinations require
-stronger individual frequencies; for example, three variants at $f = 0.75$
-each give $L = \max(0, 3 \times 0.75 - 2) = 0.25$, $U = 0.75$,
-$F = 1/3 < 2/3$, which is **rejected**.
+- **Two-way ($k = 2$):** boundary at $f \ge 2/3 \approx 0.667$. For example,
+  two variants at $f = 0.70$ give $L = 0.40$, $U = 0.70$,
+  $F = 4/7 \approx 0.571 \ge 0.5$ (**accepted**), whereas $f = 0.60$ gives
+  $L = 0.20$, $U = 0.60$, $F = 1/3 < 0.5$ (**rejected**).
+- **Three-way ($k = 3$):** boundary at $f \ge 0.80$. Three variants at
+  $f = 0.80$ give $L = 0.40$, $U = 0.80$, $F = 0.50$ (**accepted**), whereas
+  three variants at $f = 0.75$ give $L = 0.25$, $U = 0.75$,
+  $F = 1/3 < 0.5$ (**rejected**).
 
 !!! important "What Fréchet bounds do and do not mean"
     The Fréchet lower bound is the **minimum guaranteed** population share of
@@ -981,22 +984,24 @@ At profiling time, each formula rule is evaluated against the set of matched ato
 
 **Member gating (Fréchet).** A member contributes only when its matched effect's amino-acid frequency lower bound (`rule_effect_aa_freq`) exceeds eps (`[matching] frechet_epsilon`, default $10^{-9}$) — the same amino-acid-frequency basis single rules use, not the nucleotide allele frequency. When multiple annotations match the same member ID, the one with the highest effect lower bound is selected (lexical tiebreak on `(feature_name, codon_pos, alt_aa)` for determinism).
 
-**AND gating (Fréchet joint bound).** An AND clause fires only when the joint Fréchet lower bound over its positive members is accepted at `[matching] min_cooccurrence_combination_fraction` (default $2/3$): with member lower bounds $q_1,\dots,q_k$, the guaranteed co-occurrence lower bound is $\max(0, \sum q_i - (k-1))$, the upper bound is $\min(q_i)$, and the forced fraction is $\text{lower}/\text{upper}$. The hit frequency reported for the combination is the joint lower bound — a guaranteed minimum, not a point estimate.
+**AND gating (Fréchet joint bound).** An AND clause is **confirmed** only when the joint Fréchet lower bound over its positive members is accepted at `[matching] min_cooccurrence_combination_fraction` (default `0.5`, i.e. $L \ge U - L$): with member lower bounds $q_1,\dots,q_k$, the guaranteed co-occurrence lower bound is $\max(0, \sum q_i - (k-1))$, the upper bound is $\min(q_i)$, and the forced fraction is $\text{lower}/\text{upper}$. The hit frequency reported for a confirmed combination is the joint lower bound — a guaranteed minimum, not a point estimate.
 
-**OR branch selection.** When multiple OR branches are accepted, the branch with the **highest member lower bound** is selected as the contributor; ties are broken lexicographically by the sorted tuple of member IDs. The reported frequency is that branch's lower bound.
+**Dual presence-only evaluation (unconfirmed candidates).** When Fréchet-gated evaluation of a formula rule returns `False`, ResPro re-evaluates the AST in presence-only mode (each atom requires $q_i > \varepsilon$, with no Fréchet rejection on `AND` or multi-branch `XOR`). If presence-only evaluation returns `True` with a non-empty set of positive contributors, the rule is recorded as an **unconfirmed** combinatorial hit (`confirmed = False`) preserving exact `frechet_lower`, `frechet_upper`, `forced_fraction`, `min_cooccurrence_threshold`, and per-member AA frequencies (`member_frequencies`). Unconfirmed hits are strictly isolated from drug assessment, Summary counts, `*.results.tsv`, PDF summaries, and `/api/compare`, and are persisted in `formula_rule_hit` (`confirmed: false` in `hit_json`, schema v2 compatible) solely for on-demand inspection in the HTML report's **Mutations in Database** table.
 
-**XOR parity.** XOR chains fire when an odd number of operands are accepted. With exactly one accepted operand the frequency is that operand's lower bound; with three or more it is the Fréchet AND-bound over all accepted operands' lower bounds.
+**OR branch selection.** When multiple OR branches match, the winning branch is selected deterministically by `(lower, forced_fraction, upper)` descending; ties are broken lexicographically by the sorted tuple of member IDs.
 
-**NOT.** NOT is a pure boolean inversion over presence (including compound operands); it never carries a frequency. A formula that fires only via a NOT branch reports a frequency of 0.
+**XOR parity.** XOR chains fire when an odd number of operands match. With exactly one matching operand the bounds come from that operand; with three or more they are the Fréchet AND-bound over all matching operands' lower bounds.
 
-**Worked examples** (AND of two members, min fraction $2/3$):
+**NOT.** NOT is a pure boolean inversion over presence (including compound operands); it never carries a frequency or positive contributors. A formula that fires only via a NOT branch reports a frequency of 0 and never emits an unconfirmed candidate.
 
-| Member lower bounds | Joint lower | Upper | Forced fraction | Result |
+**Worked examples** (AND of two members, default min fraction `0.5`):
+
+| Member lower bounds | Joint lower ($L$) | Upper ($U$) | Forced fraction ($F$) | Result |
 |---|---|---|---|---|
-| 0.95, 0.95 | 0.90 | 0.95 | 0.947 | fires, frequency 0.90 (`high` bin) |
-| 0.95, 0.30 | 0.25 | 0.30 | 0.833 | fires, frequency 0.25 (`intermediate` bin) |
-| 0.60, 0.60 | 0.20 | 0.60 | 0.333 | rejected (0.333 < 2/3) |
-| 0.95, 0.02 | 0.00 | 0.02 | 0.000 | rejected (lower bound 0) |
+| 0.95, 0.95 | 0.90 | 0.95 | 0.947 | confirmed, frequency 0.90 (`high` bin) |
+| 0.70, 0.70 | 0.40 | 0.70 | 0.571 | confirmed ($0.571 \ge 0.5$), frequency 0.40 (`intermediate` bin) |
+| 0.60, 0.60 | 0.20 | 0.60 | 0.333 | unconfirmed — below threshold ($0.333 < 0.5$, possible range `20–60%`) |
+| 0.50, 0.50 | 0.00 | 0.50 | 0.000 | unconfirmed — no guaranteed overlap (`0–50%`, phase unknown) |
 
 **Equivalence with the codon policy.** The formula AND bound uses the same Fréchet-intersection computation as the combined-codon path: at equal thresholds both paths accept exactly the same frequency vectors. The thresholds and numerical tolerances are decoupled — the codon policy uses `[codon] min_cooccurrence_codon_fraction` with `[codon] frechet_epsilon`, while formula gating uses `[matching] min_cooccurrence_combination_fraction` with `[matching] frechet_epsilon` — so the two sensitivities can be tuned independently.
 

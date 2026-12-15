@@ -53,18 +53,18 @@
   <rect x="418.0" y="108.0" width="670.0" height="50.0" rx="5.0" fill="#f5f1fa" stroke="#7c3aed" stroke-width="1.2"/>
   <text x="432.0" y="128.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="bold" fill="#4c1d95">Example Formula Rule (ResistanceRuleSet):</text>
   <text x="720.0" y="129.0" text-anchor="start" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="12.5" font-weight="bold" fill="#0f172a">(R1 AND R2)  OR  (R2 AND R3)</text>
-  <text x="432.0" y="148.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#475569">Operator precedence (highest → lowest):   NOT  &gt;  AND  &gt;  XOR  &gt;  OR    |    AND &amp; multi-branch XOR are Fréchet-gated (μ = 2/3)</text>
+  <text x="432.0" y="148.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="normal" fill="#475569">Operator precedence (highest → lowest):   NOT  &gt;  AND  &gt;  XOR  &gt;  OR    |    AND &amp; multi-branch XOR are Fréchet-gated (μ = 0.5)</text>
   <rect x="667.0" y="180.0" width="172.0" height="36.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.4"/>
   <text x="753.0" y="196.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" fill="#14532d">OR  →  ACCEPT</text>
   <text x="753.0" y="210.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.0" font-weight="normal" fill="#14532d">pick highest L (lexical tie)</text>
   <rect x="460.0" y="262.0" width="244.0" height="58.0" rx="5.0" fill="#eef8f2" stroke="#1e8449" stroke-width="1.4"/>
   <text x="582.0" y="280.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#14532d">AND  (R1, R2)  →  PASS</text>
   <text x="582.0" y="297.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#1e293b">L = max(0, 0.85+0.80−1) = 0.65,  U = 0.80</text>
-  <text x="582.0" y="312.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.6" font-weight="bold" fill="#14532d">F = L / U = 0.8125  ≥  2/3</text>
+  <text x="582.0" y="312.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.6" font-weight="bold" fill="#14532d">F = L / U = 0.8125  ≥  0.5</text>
   <rect x="802.0" y="262.0" width="244.0" height="58.0" rx="5.0" fill="#fdf2f2" stroke="#c0392b" stroke-width="1.4"/>
   <text x="924.0" y="280.0" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#991b1b">AND  (R2, R3)  →  FAIL</text>
-  <text x="924.0" y="297.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#1e293b">L = max(0, 0.80+0.45−1) = 0.25,  U = 0.45</text>
-  <text x="924.0" y="312.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.6" font-weight="bold" fill="#991b1b">F = L / U = 0.5556  &lt;  2/3</text>
+  <text x="924.0" y="297.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.3" font-weight="normal" fill="#1e293b">L = max(0, 0.80+0.35−1) = 0.15,  U = 0.35</text>
+  <text x="924.0" y="312.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.6" font-weight="bold" fill="#991b1b">F = L / U = 0.4286  &lt;  0.5</text>
   <line x1="622.0" y1="262.0" x2="724.2" y2="218.1" stroke="#1e8449" stroke-width="1.5"/>
   <polygon points="729.0,216.0 723.9,221.5 721.5,215.9" fill="#1e8449"/>
   <line x1="884.0" y1="262.0" x2="781.8" y2="218.1" stroke="#c0392b" stroke-width="1.3" stroke-dasharray="4,3"/>
@@ -86,13 +86,13 @@
   <polygon points="879.0,320.0 878.2,326.5 873.7,323.7" fill="#4a6b9c"/>
   <rect x="938.0" y="378.0" width="132.0" height="42.0" rx="4.0" fill="#fef6e7" stroke="#d97706" stroke-width="1.2"/>
   <text x="1004.0" y="395.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="10.2" font-weight="bold" fill="#92400e">ATOM R3</text>
-  <text x="1004.0" y="411.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="normal" fill="#1e293b">0.45 (&gt; ε)</text>
+  <text x="1004.0" y="411.0" text-anchor="middle" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="normal" fill="#1e293b">0.35 (&gt; ε)</text>
   <line x1="1004.0" y1="378.0" x2="971.4" y2="323.9" stroke="#d97706" stroke-width="1.2"/>
   <polygon points="969.0,320.0 974.3,323.7 969.8,326.5" fill="#d97706"/>
   <rect x="418.0" y="456.0" width="326.0" height="162.0" rx="5.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
   <text x="429.0" y="475.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="10.8" font-weight="bold" fill="#0f172a">Formula Evaluation Guarantees</text>
   <text x="429.0" y="492.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Same-formula members checked via</text>
-  <text x="429.0" y="507.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  frechet_and_bound(q_values, μ = 2/3).</text>
+  <text x="429.0" y="507.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  frechet_and_bound(q_values, μ = 0.5).</text>
   <text x="429.0" y="522.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">• Pure-OR single-member hits suppressed</text>
   <text x="429.0" y="537.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  if the atomic rule already fired for the</text>
   <text x="429.0" y="552.0" text-anchor="start" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="9.7" font-weight="normal" fill="#334155">  same drug (avoids duplicate reporting).</text>

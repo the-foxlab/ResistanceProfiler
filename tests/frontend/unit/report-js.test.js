@@ -591,4 +591,160 @@ describe('standalone HTML report.js regressions', () => {
       window.ResizeObserver = origResizeObserver;
     }
   });
+
+  function buildStatusTableDom(rowsHtml, { noticeHidden = true } = {}) {
+    return `
+      <div id="tab-database-hits">
+        <div role="region">
+          <input id="db-hit-search-input">
+          <details class="mutation-filter-menu" data-filter-group="db-hit-status"><summary>Status</summary><div class="mutation-filter-options"></div></details>
+          <details class="mutation-filter-menu" data-filter-group="db-hit-drug-class"><summary>Class</summary><div class="mutation-filter-options"></div></details>
+          <details class="mutation-filter-menu" data-filter-group="db-hit-drug"><summary>Drug</summary><div class="mutation-filter-options"></div></details>
+          <details class="mutation-filter-menu" data-filter-group="db-hit-freq"><summary>Freq</summary><div class="mutation-filter-options"></div></details>
+          <button class="db-hit-reset-button"></button>
+          <button class="db-hit-download-button"></button>
+        </div>
+        <div class="db-hit-status-banner db-hit-status-banner--hidden-notice" data-unconfirmed-hidden-notice${noticeHidden ? ' hidden' : ''}>Hidden notice</div>
+        <div class="db-hit-status-banner db-hit-status-banner--disclaimer" data-unconfirmed-disclaimer hidden>Informational only</div>
+        <table class="db-hit-table">
+          <thead>
+            <tr>
+              <th class="db-hit-status-th"><button class="mutation-sort-button db-hit-status-sort-button" type="button" data-sort-direction="asc">Status <span class="mutation-sort-indicator">↑</span></button></th>
+              <th class="db-hit-drug-class-th">Drug class</th>
+              <th>Drug</th><th>Mutations</th><th>Drug sensitivity data</th><th>Amino acid frequency</th><th>Source</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function statusRowHtml({ status, idx, drugClass = '', drug, freq, chip, commentId = '' }) {
+    const isUnconf = status === 'Unconfirmed';
+    const cls = `db-hit-row${isUnconf ? ' db-hit-row--unconfirmed' : ''}${commentId ? ' db-hit-row--expandable' : ''}`;
+    const commentAttrs = commentId ? ` data-comment-row="${commentId}" aria-expanded="false"` : '';
+    const commentRow = commentId ? `<tr id="${commentId}" class="db-hit-comment-row" hidden><td colspan="7">Comment ${drug}</td></tr>` : '';
+    return `
+      <tr class="${cls}" data-status-value="${status}" data-sort-index="${idx}" data-drug-class-value="${drugClass}" data-drug-value="${drug}" data-freq-value="${freq}"${commentAttrs}${isUnconf ? ' hidden' : ''}>
+        <td class="db-hit-status-cell"><span class="db-hit-status-badge">${status}</span><span class="db-hit-freq-info"><div class="db-hit-info-panel">${status} tooltip noise</div></span></td>
+        <td class="db-hit-drug-class-cell">${drugClass}</td>
+        <td class="db-hit-drug-cell">${drug}</td>
+        <td><div class="db-hit-mut-group">RT: M184V</div></td>
+        <td><span class="db-hit-metric">Phenotype: resistant</span></td>
+        <td><span class="db-hit-af-chip">${chip}</span></td>
+        <td class="db-hit-source-cell">DB</td>
+      </tr>${commentRow}`;
+  }
+
+  it('hides Unconfirmed rows by default, cascades reachable options on activation, sorts Status preserving secondary order and comment rows, resets preset, and exports visible rows cleanly', async () => {
+    document.body.innerHTML = buildStatusTableDom([
+      statusRowHtml({ status: 'Confirmed', idx: 0, drugClass: 'NRTI', drug: 'DrugA', freq: 'high', chip: 'high', commentId: 'db-hit-comment-1' }),
+      statusRowHtml({ status: 'Confirmed', idx: 1, drugClass: 'NRTI', drug: 'DrugB', freq: 'high', chip: 'high' }),
+      statusRowHtml({ status: 'Unconfirmed', idx: 2, drugClass: 'PI', drug: 'DrugU', freq: 'unconfirmed', chip: '0–50%', commentId: 'db-hit-comment-2' }),
+      statusRowHtml({ status: 'Unconfirmed', idx: 3, drugClass: 'PI', drug: 'DrugV', freq: 'unconfirmed', chip: '0–50%' }),
+    ].join(''));
+
+    const downloads = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+      downloads[downloads.length - 1].name = this.download;
+    });
+    URL.createObjectURL = (blob) => {
+      downloads.push({ blob, name: '' });
+      return `blob:status-${downloads.length}`;
+    };
+    URL.revokeObjectURL = () => {};
+
+    try {
+      await withReportDomCleanup(async () => {
+        window.eval(fs.readFileSync(REPORT_JS_PATH, 'utf8'));
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+
+        const opt = (group, val) => Array.from(document.querySelectorAll(`[data-filter-group="${group}"] .mutation-filter-option`)).find((cb) => cb.value === val);
+        const statusToggle = document.querySelector('[data-filter-group="db-hit-status"] .mutation-filter-toggle-all');
+        const rows = Array.from(document.querySelectorAll('.db-hit-row'));
+        const disclaimer = document.querySelector('[data-unconfirmed-disclaimer]');
+
+        // Default preset: Confirmed checked, Unconfirmed unchecked, exclusive sibling facets disabled.
+        expect(opt('db-hit-status', 'Confirmed').checked).toBe(true);
+        expect(opt('db-hit-status', 'Unconfirmed').checked).toBe(false);
+        expect(statusToggle.textContent).toBe('Check all');
+        expect(rows.map((r) => r.hidden)).toEqual([false, false, true, true]);
+        expect(disclaimer.hidden).toBe(true);
+        expect([opt('db-hit-drug-class', 'PI').disabled, opt('db-hit-drug', 'DrugU').disabled, opt('db-hit-freq', 'unconfirmed').disabled]).toEqual([true, true, true]);
+
+        // Default export includes Confirmed only without tooltip prose.
+        document.querySelector('.db-hit-download-button').click();
+        const tsvDefault = await downloads[0].blob.text();
+        expect(tsvDefault.split('\n')[0]).toMatch(/^Status\tDrug class\tDrug\t/);
+        expect(tsvDefault).toContain('Confirmed\tNRTI\tDrugA');
+        expect(tsvDefault).not.toContain('DrugU');
+        expect(tsvDefault).not.toContain('tooltip noise');
+
+        // Activating Unconfirmed cascades exclusive options and shows disclaimer.
+        const unconfBox = opt('db-hit-status', 'Unconfirmed');
+        unconfBox.checked = true;
+        unconfBox.dispatchEvent(new Event('change'));
+        expect(statusToggle.textContent).toBe('Uncheck all');
+        expect([opt('db-hit-drug-class', 'PI').disabled, opt('db-hit-drug-class', 'PI').checked]).toEqual([false, true]);
+        expect([opt('db-hit-drug', 'DrugU').disabled, opt('db-hit-freq', 'unconfirmed').checked]).toEqual([false, true]);
+        expect(rows.map((r) => r.hidden)).toEqual([false, false, false, false]);
+        expect(disclaimer.hidden).toBe(false);
+
+        // Toggling Status sort preserves secondary order and keeps expandable comment rows paired.
+        const sortBtn = document.querySelector('.db-hit-status-sort-button');
+        const trKeys = () => Array.from(document.querySelectorAll('.db-hit-table tbody tr')).map((tr) => tr.getAttribute('data-drug-value') || tr.id);
+        sortBtn.click();
+        expect(sortBtn.getAttribute('data-sort-direction')).toBe('desc');
+        expect(sortBtn.querySelector('.mutation-sort-indicator').textContent).toBe('↓');
+        expect(trKeys()).toEqual(['DrugU', 'db-hit-comment-2', 'DrugV', 'DrugA', 'db-hit-comment-1', 'DrugB']);
+        sortBtn.click();
+        expect(sortBtn.getAttribute('data-sort-direction')).toBe('asc');
+        expect(trKeys()).toEqual(['DrugA', 'db-hit-comment-1', 'DrugB', 'DrugU', 'db-hit-comment-2', 'DrugV']);
+
+        // Export with both active includes both cleanly; Reset restores default hidden preset.
+        document.querySelector('.db-hit-download-button').click();
+        const tsvAll = await downloads[1].blob.text();
+        expect(tsvAll).toContain('Unconfirmed\tPI\tDrugU');
+        expect(tsvAll).toContain('Confirmed\tNRTI\tDrugA');
+
+        document.querySelector('.db-hit-reset-button').click();
+        expect(opt('db-hit-status', 'Unconfirmed').checked).toBe(false);
+        expect(rows.filter((r) => r.getAttribute('data-status-value') === 'Unconfirmed').every((r) => r.hidden)).toBe(true);
+        expect(disclaimer.hidden).toBe(true);
+      });
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('shows hidden-unconfirmed notice when 0 confirmed rows exist and reveals unconfirmed row on Status activation', async () => {
+    document.body.innerHTML = buildStatusTableDom(
+      statusRowHtml({ status: 'Unconfirmed', idx: 0, drug: 'DrugOnlyU', freq: 'unconfirmed', chip: '0–50%' }),
+      { noticeHidden: false },
+    );
+
+    await withReportDomCleanup(() => {
+      window.eval(fs.readFileSync(REPORT_JS_PATH, 'utf8'));
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+
+      const row = document.querySelector('.db-hit-row');
+      const notice = document.querySelector('[data-unconfirmed-hidden-notice]');
+      const disclaimer = document.querySelector('[data-unconfirmed-disclaimer]');
+      const unconfBox = document.querySelector('[data-filter-group="db-hit-status"] .mutation-filter-option[value="Unconfirmed"]');
+
+      expect([row.hidden, notice.hidden, disclaimer.hidden]).toEqual([true, false, true]);
+
+      unconfBox.checked = true;
+      unconfBox.dispatchEvent(new Event('change'));
+      expect([row.hidden, notice.hidden, disclaimer.hidden]).toEqual([false, true, false]);
+
+      document.querySelector('.db-hit-reset-button').click();
+      expect([row.hidden, notice.hidden, disclaimer.hidden]).toEqual([true, false, true]);
+    });
+  });
 });

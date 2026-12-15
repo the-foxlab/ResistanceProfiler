@@ -66,14 +66,14 @@ These are URL templates containing `{placeholder}` segments. Override only if yo
 
 | Key | Type | Default | Effect |
 |---|---|---|---|
-| `min_cooccurrence_combination_fraction` | float | `0.6666666666666666` | Formula (combination) rule gating: an AND clause fires only when the joint Fréchet lower bound's forced fraction (`lower / min(member frequencies)`) reaches this value. Decoupled from the codon policy (`[codon] min_cooccurrence_codon_fraction`). Also drives the `combination_fraction_pct` label shown in the report's frequency hover. |
+| `min_cooccurrence_combination_fraction` | float | `0.5` | Formula (combination) rule gating: an AND clause is confirmed only when the joint Fréchet lower bound's forced fraction (`lower / min(member frequencies)`) reaches this value ($L/U \ge 0.5 \iff L \ge U - L$). Presence-matched rules failing this cutoff are recorded as unconfirmed informational candidates only. Decoupled from the codon policy (`[codon] min_cooccurrence_codon_fraction`). Also drives the `combination_fraction_pct` label shown in the report. |
 | `frechet_epsilon` | float | `1e-9` | Numerical tolerance for Fréchet-bound acceptance on the formula path (member lower bound > eps, forced fraction ≥ min_fraction − eps). Independent of the codon-path `[codon] frechet_epsilon`. |
 
 ### `[codon]` — codon-level scientific thresholds
 
 | Key | Type | Default | Effect |
 |---|---|---|---|
-| `min_cooccurrence_codon_fraction` | float | `0.6666666666666666` | Conservative Fréchet-intersection policy: a candidate codon state is emitted only when the minimum guaranteed co-occurrence fraction reaches this value. |
+| `min_cooccurrence_codon_fraction` | float | `0.5` | Conservative Fréchet-intersection policy: a candidate codon state is emitted only when the minimum guaranteed co-occurrence fraction reaches this value ($L/U \ge 0.5 \iff L \ge U - L$). |
 | `min_read_mapping_quality` | int | `20` | Minimum MAPQ for a read to count toward BAM-based same-codon SNP co-occurrence (VCF mode with `--bam` only). |
 | `bam_base_quality_threshold` | int | `0` | Minimum base quality for a read to contribute to BAM per-position depth. `0` accepts all bases. |
 | `frechet_epsilon` | float | `1e-9` | Numerical tolerance for Fréchet-bound acceptance (`lower > eps`). Loosen in noisy regimes; tightening below `1e-12` risks float instability. |

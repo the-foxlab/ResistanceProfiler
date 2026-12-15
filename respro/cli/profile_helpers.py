@@ -19,7 +19,7 @@ from respro.core.query import (
     pick_best_reference_id,
     select_matches_for_reference,
 )
-from respro.core.rules import match_formula_rules, match_rules
+from respro.core.rules import evaluate_formula_rules, match_rules
 from respro.db.features import (
     load_all_features_for_reference,
     load_features_for_reference,
@@ -30,6 +30,7 @@ from respro.db.models import (
     AnnotatedVariant,
     CoverageGap,
     FeatureMatch,
+    FormulaRuleHit,
     ProfilingResult,
     ReferenceGroup,
     VariantCall,
@@ -176,14 +177,18 @@ def match_rules_across_references(
     *,
     is_fasta_mode: bool = False,
     cfg: CliConfig = CLI_CONFIG,
-) -> list:
-    """Run atomic and formula rule matching once per distinct reference, scoped by CHROM."""
+) -> tuple[list[FormulaRuleHit], list[FormulaRuleHit]]:
+    """Run atomic and formula rule matching once per distinct reference, scoped by CHROM.
+
+    Returns ``(confirmed_formula_hits, unconfirmed_formula_hits)``.
+    """
     chroms_by_ref_id: dict[int, set[str]] = {}
     for rg in references:
         chroms_by_ref_id.setdefault(rg.reference_id, set()).add(rg.query_name)
 
     single_fasta = is_fasta_mode and len(references) == 1
-    all_formula_hits: list = []
+    all_confirmed_hits: list[FormulaRuleHit] = []
+    all_unconfirmed_hits: list[FormulaRuleHit] = []
     seen_ref_ids: set[int] = set()
     for rg in references:
         if rg.reference_id in seen_ref_ids:
@@ -197,13 +202,15 @@ def match_rules_across_references(
         if not ref_annotations:
             continue
         match_rules(ref_annotations, rg.rules)
-        all_formula_hits.extend(match_formula_rules(
+        confirmed, unconfirmed = evaluate_formula_rules(
             ref_annotations,
             rg.formula_rules,
             min_fraction=float(cfg.matching.min_cooccurrence_combination_fraction),
             eps=float(cfg.matching.frechet_epsilon),
-        ))
-    return all_formula_hits
+        )
+        all_confirmed_hits.extend(confirmed)
+        all_unconfirmed_hits.extend(unconfirmed)
+    return all_confirmed_hits, all_unconfirmed_hits
 
 
 def assemble_multi_reference_result(
@@ -279,7 +286,7 @@ def assemble_multi_reference_result(
             bam_cooccurrence=bam_ctx, cfg=cfg,
         ))
 
-    formula_hits = match_rules_across_references(
+    formula_hits, unconfirmed_formula_hits = match_rules_across_references(
         annotations, references, is_fasta_mode=is_fasta_mode, cfg=cfg,
     )
     annotations = assign_af_bins(annotations, bins=bins)
@@ -297,6 +304,7 @@ def assemble_multi_reference_result(
         coverage_assessed=coverage_assessed,
         annotations=annotations,
         formula_hits=formula_hits,
+        unconfirmed_formula_hits=unconfirmed_formula_hits,
         coverage_gaps=coverage_gaps,
         references=references,
     )

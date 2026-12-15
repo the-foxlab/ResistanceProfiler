@@ -336,7 +336,7 @@
 
       </div>
       <div id="tab-database-hits" class="tab-content">
-        {% if context.database_hits.rows %}
+        {% if context.database_hits.table_rows %}
           <div class="mutation-toolbar" role="region" aria-label="Mutations in database filters">
             <label class="mutation-search" for="db-hit-search-input">
               <img src="{{ context.database_hits.search_icon }}" alt="" aria-hidden="true">
@@ -348,6 +348,12 @@
                 aria-label="Search mutations in database"
               >
             </label>
+            {% if context.database_hits.has_unconfirmed %}
+            <details class="mutation-filter-menu" data-filter-group="db-hit-status">
+              <summary>Status</summary>
+              <div class="mutation-filter-options" data-filter-options="db-hit-status"></div>
+            </details>
+            {% endif %}
             {% if context.database_hits.has_drug_class %}
             <details class="mutation-filter-menu" data-filter-group="db-hit-drug-class">
               <summary>{{ drug_label }} class</summary>
@@ -369,10 +375,53 @@
               Download Table
             </button>
           </div>
+          {% if context.database_hits.has_unconfirmed %}
+          <div
+            class="db-hit-status-banner db-hit-status-banner--hidden-notice"
+            data-unconfirmed-hidden-notice
+            {% if context.database_hits.count > 0 %}hidden{% endif %}
+          >
+            No confirmed database hits for this sample.
+            {{ context.database_hits.unconfirmed_count }} unconfirmed combinatorial
+            {{ 'candidate' if context.database_hits.unconfirmed_count == 1 else 'candidates' }}
+            {{ 'is' if context.database_hits.unconfirmed_count == 1 else 'are' }} hidden by default &mdash; enable
+            <strong>Unconfirmed</strong> in the <strong>Status</strong> filter to inspect
+            {{ 'it' if context.database_hits.unconfirmed_count == 1 else 'them' }}.
+          </div>
+          <div
+            class="db-hit-status-banner db-hit-status-banner--disclaimer"
+            data-unconfirmed-disclaimer
+            hidden
+          >
+            <strong>Informational only:</strong> Unconfirmed combinatorial hits have all required mutations present individually,
+            but their co-occurrence is below the Fr&eacute;chet threshold ({{ context.thresholds.combination_fraction_pct }}&nbsp;%) or phase is unknown.
+            They are excluded from {{ drug_label | lower }} assessment, Summary counts, TSV/PDF exports, and multi-sample comparison.
+          </div>
+          {% endif %}
           <div class="db-hit-table-wrapper">
             <table class="db-hit-table">
               <thead>
                 <tr>
+                  {% if context.database_hits.has_unconfirmed %}
+                  <th class="db-hit-status-th">
+                    <button
+                      class="mutation-sort-button db-hit-status-sort-button"
+                      type="button"
+                      data-sort-direction="asc"
+                      title="Sort by status"
+                      aria-label="Sort by status"
+                    >
+                      Status <span class="mutation-sort-indicator" aria-hidden="true">↑</span>
+                    </button>
+                    <span class="db-hit-freq-info">
+                      <img class="db-hit-info-icon" src="{{ context.database_hits.info_icon }}" alt="info" width="13" height="13">
+                      <div class="db-hit-info-panel">
+                        <p><strong>Confirmed</strong> &mdash; matched single rule, metadata algorithm rule, or combinatorial rule passing the Fr&eacute;chet co-occurrence threshold (&ge;{{ context.thresholds.combination_fraction_pct }}&nbsp;%); used in {{ drug_label | lower }} assessment.</p>
+                        <p><strong>Unconfirmed</strong> &mdash; all required mutations of a combinatorial rule are present individually, but co-occurrence is below the Fr&eacute;chet threshold or phase is unknown; informational only, hidden by default, and excluded from {{ drug_label | lower }} assessment.</p>
+                      </div>
+                    </span>
+                  </th>
+                  {% endif %}
                   {% if context.database_hits.has_drug_class %}<th class="db-hit-drug-class-th">{{ drug_label }} class</th>{% endif %}
                   <th>{{ drug_label }}</th>
                   <th>Mutations</th>
@@ -406,10 +455,14 @@
                 </tr>
               </thead>
               <tbody>
-                {% set col_count = 5 + (1 if context.database_hits.has_drug_class else 0) + (1 if context.database_hits.has_publications else 0) + (1 if context.is_multi_species else 0) %}
-                {% for row in context.database_hits.rows %}
+                {% set col_count = 5 + (1 if context.database_hits.has_unconfirmed else 0) + (1 if context.database_hits.has_drug_class else 0) + (1 if context.database_hits.has_publications else 0) + (1 if context.is_multi_species else 0) %}
+                {% for row in context.database_hits.table_rows %}
                   <tr
-                    class="db-hit-row{% if row.comment %} db-hit-row--expandable{% endif %}"
+                    class="db-hit-row{% if row.is_unconfirmed %} db-hit-row--unconfirmed{% endif %}{% if row.comment %} db-hit-row--expandable{% endif %}"
+                    {% if context.database_hits.has_unconfirmed %}
+                      data-status-value="{{ row.status | e }}"
+                      data-sort-index="{{ loop.index0 }}"
+                    {% endif %}
                     data-drug-class-value="{{ row.drug_class | e }}"
                     data-drug-value="{{ row.drug | e }}"
                     data-freq-value="{{ row.af_bin | e }}"
@@ -419,7 +472,35 @@
                       aria-expanded="false"
                       tabindex="0"
                     {% endif %}
+                    {% if row.is_unconfirmed %}hidden{% endif %}
                   >
+                    {% if context.database_hits.has_unconfirmed %}
+                    <td class="db-hit-status-cell">
+                      <span class="db-hit-status-badge {% if row.is_unconfirmed %}db-hit-status-badge--unconfirmed{% else %}db-hit-status-badge--confirmed{% endif %}">{{ row.status }}</span>
+                      <span class="db-hit-freq-info">
+                        <img class="db-hit-info-icon" src="{{ context.database_hits.info_icon }}" alt="info" width="13" height="13">
+                        <div class="db-hit-info-panel">
+                          {% if row.is_unconfirmed %}
+                            <p><strong>Unconfirmed combinatorial hit</strong></p>
+                            <p>{{ row.unconfirmed_reason }}</p>
+                            {% if row.member_summary %}<p><strong>Member AA frequencies:</strong> {{ row.member_summary }}</p>{% endif %}
+                            <p>Informational only &mdash; excluded from {{ drug_label | lower }} assessment.</p>
+                          {% else %}
+                            <p><strong>Confirmed hit</strong></p>
+                            {% if row.confirmation_kind == 'formula' %}
+                              <p>Combinatorial rule passing Fr&eacute;chet gating (guaranteed overlap: {{ row.frechet_lower_pct }}, forced fraction: {{ row.forced_fraction_pct }} &ge; {{ row.threshold_pct }}).</p>
+                              {% if row.member_summary %}<p><strong>Member AA frequencies:</strong> {{ row.member_summary }}</p>{% endif %}
+                            {% elif row.confirmation_kind == 'metadata' %}
+                              <p>Confirmed via metadata interpretation algorithm.</p>
+                            {% else %}
+                              <p>Confirmed single-mutation resistance rule.</p>
+                            {% endif %}
+                            <p>Included in {{ drug_label | lower }} assessment.</p>
+                          {% endif %}
+                        </div>
+                      </span>
+                    </td>
+                    {% endif %}
                     {% if context.database_hits.has_drug_class %}<td class="db-hit-drug-class-cell">{{ row.drug_class or '—' }}</td>{% endif %}
                     <td class="db-hit-drug-cell">{{ row.drug }}</td>
                     <td class="db-hit-muts-cell">
@@ -443,7 +524,11 @@
                       </div>
                     </td>
                     <td>
-                      <span class="db-hit-af-chip db-hit-af--{{ row.af_bin }}">{{ row.af_bin }}</span>
+                      {% if row.is_unconfirmed %}
+                        <span class="db-hit-af-chip db-hit-af--unconfirmed">{{ row.af_chip_label }}</span>
+                      {% else %}
+                        <span class="db-hit-af-chip db-hit-af--{{ row.af_bin }}">{{ row.af_bin }}</span>
+                      {% endif %}
                     </td>
                     <td class="db-hit-source-cell">{{ row.source or '—' }}</td>
                     {% if context.database_hits.has_publications %}

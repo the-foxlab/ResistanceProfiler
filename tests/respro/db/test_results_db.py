@@ -24,6 +24,7 @@ from respro.db.models import (
     CoverageGap,
     FormulaRuleHit,
     ProfilingResult,
+    Publication,
     ReferenceGroup,
     ResistanceRule,
     ResistanceRuleSet,
@@ -31,6 +32,7 @@ from respro.db.models import (
     VariantCall,
 )
 from respro.db.results import (
+    RESULTS_JSON_FORMAT_VERSION,
     build_run_provenance,
     compute_file_sha256,
     delete_run,
@@ -45,6 +47,7 @@ from respro.db.results import (
     project_fingerprint,
     reconstruct_annotations,
     reconstruct_formula_rule_hits,
+    reconstruct_unconfirmed_formula_hits,
     replace_run_results,
     save_classification,
     save_run,
@@ -831,3 +834,168 @@ class TestRunProvenanceAndPathFreeJson:
         assert synced_prov['project_content_hash'] == new_hash
         assert synced_prov['config_digest'] == prov['config_digest']
         assert synced_prov['inputs'] == prov['inputs']
+
+
+class TestUnconfirmedFormulaHitsV2Persistence:
+    """v2-compatible persistence and validation of confirmed + unconfirmed formula hits."""
+
+    def test_v2_round_trip_preserves_unconfirmed_fields_and_confirmed_only_counter(
+        self, results_conn: sqlite3.Connection, project_conn: sqlite3.Connection, tmp_path: Path,
+    ) -> None:
+        assert RESULTS_SCHEMA_VERSION == 2
+        assert RESULTS_JSON_FORMAT_VERSION == 2
+
+        v_a = VariantCall(chrom='contig_a', pos=3, ref='A', alt='G', allele_freq=0.5, depth=100)
+        v_b = VariantCall(chrom='contig_b', pos=15, ref='G', alt='T', allele_freq=0.6, depth=100)
+        v_c = VariantCall(chrom='contig_a', pos=21, ref='C', alt='A', allele_freq=0.9, depth=100)
+        ann_a = make_annotation(v_a, codon_pos=1, ref_aa='K', alt_aa='E', af_bin='intermediate')
+        ann_b = make_annotation(v_b, codon_pos=5, ref_aa='A', alt_aa='V', af_bin='intermediate')
+        ann_c = make_annotation(v_c, codon_pos=7, ref_aa='T', alt_aa='Y', af_bin='high')
+
+        pub = Publication(
+            id=1, doi='10.1000/test', title='Combo Study', pubmed_id='99999',
+            raw_input='10.1000/test', first_author='Smith', year='2025', journal='J Virol',
+        )
+        rs_conf = ResistanceRuleSet(
+            id=1, drug_name='DrugConf', drug_id=1, phenotype='resistant',
+            group_name='g_conf', logic_expression='M3',
+            members=[
+                ResistanceRuleSetMember(
+                    id=1, rule_set_id=1, feature_name='gag', feature_id=1,
+                    reference_identifier='ref1', position=7, reference='T', mutation='Y', external_id='M3',
+                ),
+            ],
+        )
+        rs_unconf = ResistanceRuleSet(
+            id=2, drug_name='DrugUnconf', drug_id=2, phenotype='resistant',
+            score='15', source='CuratedDB', comment='Needs phasing',
+            group_name='g_unconf', logic_expression='(M1 AND M2)',
+            publications=[pub],
+            members=[
+                ResistanceRuleSetMember(
+                    id=2, rule_set_id=2, feature_name='gag', feature_id=1,
+                    reference_identifier='ref1', position=1, reference='K', mutation='E', external_id='M1',
+                ),
+                ResistanceRuleSetMember(
+                    id=3, rule_set_id=2, feature_name='gag', feature_id=1,
+                    reference_identifier='ref1', position=5, reference='A', mutation='V', external_id='M2',
+                ),
+            ],
+        )
+        conf_hit = FormulaRuleHit(
+            rule_set=rs_conf, matched_variants=[ann_c], matched_member_ids=['M3'],
+            frechet_lower=0.9, frechet_upper=0.9, forced_fraction=1.0,
+            min_cooccurrence_threshold=0.5, confirmed=True,
+            member_frequencies={'M3': 0.9}, member_count=1,
+        )
+        unconf_hit = FormulaRuleHit(
+            rule_set=rs_unconf, matched_variants=[ann_a, ann_b], matched_member_ids=['M1', 'M2'],
+            frechet_lower=0.1, frechet_upper=0.5, forced_fraction=0.2,
+            min_cooccurrence_threshold=0.5, confirmed=False,
+            member_frequencies={'M1': 0.5, 'M2': 0.6}, member_count=2,
+        )
+        result = make_profiling_result(
+            project_name='Test Project', reference_name='ref1', sample_name='s1', vcf_name='s1.vcf',
+            total_variants=3, variants_in_cds=3, resistance_hits=0,
+            annotations=[ann_a, ann_b, ann_c], formula_hits=[conf_hit],
+        )
+        result.unconfirmed_formula_hits = [unconf_hit]
+
+        # SQLite round-trip
+        run_id = save_run(results_conn, tmp_path / 'project.db', project_conn, result)
+        db_run, db_vrows = load_run(results_conn, run_id)
+        assert db_run['formula_hits'] == 1
+        db_frows = load_formula_rule_hits(results_conn, run_id)
+        assert len(db_frows) == 2
+        db_anns = reconstruct_annotations(db_vrows)
+        db_conf = reconstruct_formula_rule_hits(db_frows, db_anns)
+        db_unconf = reconstruct_unconfirmed_formula_hits(db_frows, db_anns)
+
+        # JSON round-trip
+        json_path = write_json(
+            result, tmp_path / 'run.results.json',
+            project_conn=project_conn, project_db_path=tmp_path / 'project.db',
+        )
+        raw_payload = json.loads(json_path.read_text(encoding='utf-8'))
+        assert raw_payload['format_version'] == 2
+        assert raw_payload['run']['formula_hits'] == 1
+        assert len(raw_payload['formula_rule_hit']) == 2
+        json_run, json_vrows, _, json_frows, _ = load_run_from_json(json_path)
+        assert json_run['formula_hits'] == 1
+        json_anns = reconstruct_annotations(json_vrows)
+        json_conf = reconstruct_formula_rule_hits(json_frows, json_anns)
+        json_unconf = reconstruct_unconfirmed_formula_hits(json_frows, json_anns)
+
+        for anns, conf_list, unconf_list in ((db_anns, db_conf, db_unconf), (json_anns, json_conf, json_unconf)):
+            assert len(conf_list) == 1
+            assert conf_list[0].confirmed is True
+            assert conf_list[0].rule_set.drug_name == 'DrugConf'
+            assert len(unconf_list) == 1
+            uh = unconf_list[0]
+            assert uh.confirmed is False
+            assert uh.rule_set.drug_name == 'DrugUnconf'
+            assert uh.rule_set.comment == 'Needs phasing'
+            assert len(uh.rule_set.publications) == 1
+            assert uh.rule_set.publications[0].doi == '10.1000/test'
+            assert uh.frechet_lower == pytest.approx(0.1)
+            assert uh.frechet_upper == pytest.approx(0.5)
+            assert uh.forced_fraction == pytest.approx(0.2)
+            assert uh.min_cooccurrence_threshold == pytest.approx(0.5)
+            assert uh.member_frequencies == {'M1': pytest.approx(0.5), 'M2': pytest.approx(0.6)}
+            assert uh.matched_member_ids == ['M1', 'M2']
+            assert [v.variant.chrom for v in uh.matched_variants] == ['contig_a', 'contig_b']
+            assert uh.matched_variants[0] is anns[0]
+            assert uh.matched_variants[1] is anns[1]
+
+    def test_legacy_v2_payload_without_confirmed_loads_as_confirmed_and_defaults_counter(
+        self, tmp_path: Path,
+    ) -> None:
+        legacy_hit = {
+            'drug': 'LegacyDrug', 'phenotype': 'resistant', 'matched_member_ids': ['M1'],
+            'frechet_lower': 0.8, 'forced_fraction': 1.0, 'member_count': 1, 'matched_variants': [],
+        }
+        unconf_hit = {
+            'drug': 'UnconfDrug', 'phenotype': 'resistant', 'confirmed': False,
+            'matched_member_ids': ['M1', 'M2'], 'frechet_lower': 0.0, 'frechet_upper': 0.5,
+            'forced_fraction': 0.0, 'min_cooccurrence_threshold': 0.5,
+            'member_frequencies': {'M1': 0.5, 'M2': 0.5}, 'member_count': 2, 'matched_variants': [],
+        }
+        run_without_formula_count = dict(_BASE_RUN_JSON)
+        payload = _results_json_payload(
+            run=run_without_formula_count,
+            formula_rule_hit=[
+                {'id': None, 'hit_json': json.dumps(legacy_hit)},
+                {'id': None, 'hit_json': json.dumps(unconf_hit)},
+            ],
+        )
+        json_path = tmp_path / 'legacy.results.json'
+        json_path.write_text(json.dumps(payload), encoding='utf-8')
+
+        run_dict, _, _, formula_rows, _ = load_run_from_json(json_path)
+        assert run_dict['formula_hits'] == 1
+        conf = reconstruct_formula_rule_hits(formula_rows, [])
+        unconf = reconstruct_unconfirmed_formula_hits(formula_rows, [])
+        assert len(conf) == 1 and conf[0].confirmed is True and conf[0].rule_set.drug_name == 'LegacyDrug'
+        assert len(unconf) == 1 and unconf[0].confirmed is False and unconf[0].rule_set.drug_name == 'UnconfDrug'
+
+    @pytest.mark.parametrize(
+        'bad_fields',
+        [
+            pytest.param({'confirmed': 'false'}, id='confirmed_str'),
+            pytest.param({'confirmed': 0}, id='confirmed_int'),
+            pytest.param({'frechet_upper': True}, id='frechet_upper_bool'),
+            pytest.param({'frechet_upper': -0.1}, id='frechet_upper_neg'),
+            pytest.param({'min_cooccurrence_threshold': 1.5}, id='threshold_gt1'),
+            pytest.param({'member_frequencies': ['M1']}, id='member_freqs_non_dict'),
+            pytest.param({'member_frequencies': {'M1': 'nope'}}, id='member_freqs_bad_val'),
+        ],
+    )
+    def test_malformed_formula_hit_fields_raise_value_error(self, bad_fields: dict) -> None:
+        base = {
+            'drug': 'D', 'phenotype': 'resistant', 'matched_member_ids': ['M1'],
+            'frechet_lower': 0.0, 'forced_fraction': 0.0, 'member_count': 1, 'matched_variants': [],
+        }
+        base.update(bad_fields)
+        rows = [{'hit_json': json.dumps(base)}]
+        with pytest.raises(ValueError, match='Invalid results JSON'):
+            reconstruct_unconfirmed_formula_hits(rows, [])

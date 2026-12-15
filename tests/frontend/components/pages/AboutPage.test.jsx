@@ -74,6 +74,10 @@ describe('AboutPage structure', () => {
     for (const [label, heading] of sections) {
       fireEvent.click(within(toc).getByRole('button', { name: label }));
       expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
+      if (label === 'Rule combinations') {
+        expect(screen.getByText('0.5')).toBeInTheDocument();
+        expect(screen.queryByText('2/3')).toBeNull();
+      }
     }
   });
 

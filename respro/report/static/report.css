@@ -1471,6 +1471,57 @@ body {
 .db-hit-af--high         { background: var(--resistant-bg);    color: var(--resistant-text);    border: 1px solid var(--resistant-border);    }
 .db-hit-af--intermediate { background: var(--intermediate-bg); color: var(--intermediate-text); border: 1px solid var(--intermediate-border); }
 .db-hit-af--low          { background: var(--paper); color: var(--muted); border: 1px solid var(--line); }
+.db-hit-af--unconfirmed  { background: var(--neutral-bg); color: var(--neutral-text); border: 1px dashed var(--neutral-border); font-family: var(--font-mono); }
+
+.db-hit-status-th,
+.db-hit-status-cell {
+  white-space: nowrap;
+}
+
+.db-hit-status-badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.db-hit-status-badge--confirmed {
+  background: var(--sensitive-bg);
+  color: var(--sensitive-text);
+  border: 1px solid var(--sensitive-border);
+}
+
+.db-hit-status-badge--unconfirmed {
+  background: var(--low-level-bg);
+  color: var(--low-level-text);
+  border: 1px dashed var(--low-level-border);
+}
+
+.db-hit-row--unconfirmed > td {
+  background: var(--paper-soft);
+}
+
+.db-hit-status-banner {
+  margin: 0 0 0.75rem 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+
+.db-hit-status-banner--hidden-notice {
+  background: var(--info-bg);
+  color: var(--info-text);
+  border: 1px solid var(--info-border);
+}
+
+.db-hit-status-banner--disclaimer {
+  background: var(--low-level-bg);
+  color: var(--low-level-text);
+  border: 1px solid var(--low-level-border);
+}
 
 .db-hit-source-cell {
   color: var(--muted);

@@ -264,8 +264,9 @@ export function AboutPage({ logic: logicProp }) {
               <p className="about-threshold-note">
                 <strong>How is co-occurrence assessed?</strong> For an AND rule, ResPro estimates a conservative lower bound on the fraction carrying
                 all required changes, then compares it with the maximum possible overlap given the member frequencies.
-                By default, this guaranteed-to-maximum overlap ratio must reach <span className="about-inline-pill">2/3</span>.
-                Here ResPro tests whether the evidence supports that the changes cooccur together solely based on their observed frequencies.
+                By default, this guaranteed-to-maximum overlap ratio must reach <span className="about-inline-pill">0.5</span>.
+                Here ResPro tests whether the evidence supports that the changes co-occur together solely based on their observed frequencies.
+                Presence-matched combinations below this cutoff are excluded from drug assessment and surfaced only as hidden-by-default unconfirmed candidates in <strong>Mutations in Database</strong>.
               </p>
               <div className="about-operator-list">
                 {ABOUT_OPERATORS.map((op) => (

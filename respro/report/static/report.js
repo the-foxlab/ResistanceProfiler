@@ -771,20 +771,23 @@ document.addEventListener('DOMContentLoaded', function () {
     const getFacetState = function (config) {
       const menu = document.querySelector(`.mutation-filter-menu[data-filter-group="${config.field}"]`);
       if (!menu) {
-        return { active: false, selected: new Set() };
+        return { active: false, selected: new Set(), excluded: new Set() };
       }
       const enabled = Array.from(menu.querySelectorAll('.mutation-filter-option:not([disabled])'));
       if (enabled.length === 0) {
-        return { active: false, selected: new Set() };
+        return { active: false, selected: new Set(), excluded: new Set() };
       }
-      const selected = new Set(
-        enabled.filter(function (cb) { return cb.checked; }).map(function (cb) { return cb.value; }),
-      );
-      return { active: true, selected: selected };
+      const selected = new Set();
+      const excluded = new Set();
+      enabled.forEach(function (cb) {
+        if (cb.checked) { selected.add(cb.value); }
+        else { excluded.add(cb.value); }
+      });
+      return { active: true, selected: selected, excluded: excluded };
     };
 
     // Build or rebuild the checkbox list for one filter.
-    // checkedValues: Set of values to keep checked; null = check all.
+    // checkedValues: Set of values to keep checked; null = use config.defaultSelected or check all.
     const buildOptions = function (config, rawValues, checkedValues) {
       const menu = document.querySelector(
         `.mutation-filter-menu[data-filter-group="${config.field}"]`,
@@ -796,14 +799,20 @@ document.addEventListener('DOMContentLoaded', function () {
         .sort(function (a, b) { return a.localeCompare(b); });
       const hasEmpty = rawValues.some(function (v) { return !v; });
       const values = nonEmpty.length > 0 && hasEmpty ? nonEmpty.concat(['']) : nonEmpty;
+      const effectiveChecked = checkedValues !== null
+        ? checkedValues
+        : (config.defaultSelected ? new Set(config.defaultSelected) : null);
 
       container.textContent = '';
 
       if (values.length > 0) {
+        const initialAllChecked = values.every(function (v) {
+          return effectiveChecked === null || effectiveChecked.has(v);
+        });
         const toggleAll = document.createElement('button');
         toggleAll.type = 'button';
         toggleAll.className = 'mutation-filter-toggle-all';
-        toggleAll.textContent = 'Uncheck all';
+        toggleAll.textContent = initialAllChecked ? 'Uncheck all' : 'Check all';
         toggleAll.addEventListener('click', function () {
           const boxes = Array.from(container.querySelectorAll('.mutation-filter-option:not([disabled])'));
           if (boxes.length === 0) { return; }
@@ -821,7 +830,7 @@ document.addEventListener('DOMContentLoaded', function () {
         input.type = 'checkbox';
         input.className = 'mutation-filter-option';
         input.value = value;
-        input.checked = checkedValues === null || checkedValues.has(value);
+        input.checked = effectiveChecked === null || effectiveChecked.has(value);
         input.dataset.field = config.field;
         input.addEventListener('change', function () {
           const boxes = Array.from(container.querySelectorAll('.mutation-filter-option:not([disabled])'));
@@ -871,7 +880,11 @@ document.addEventListener('DOMContentLoaded', function () {
             if (c.field === config.field) { return true; }
             const state = states[c.field];
             if (!state || !state.active) { return true; }
-            return state.selected.has((row.getAttribute(c.attr) || '').trim());
+            const rowVal = (row.getAttribute(c.attr) || '').trim();
+            if (c.field === changedField) {
+              return state.selected.has(rowVal);
+            }
+            return !state.excluded.has(rowVal);
           });
         });
 
@@ -916,7 +929,8 @@ document.addEventListener('DOMContentLoaded', function () {
         states[config.field] = getFacetState(config);
       });
 
-      collectRows().forEach(function (row) {
+      const rows = collectRows();
+      rows.forEach(function (row) {
         const queryMatch = query.length === 0 || (row.textContent || '').toLowerCase().includes(query);
         const fieldMatch = fieldConfigs.every(function (config) {
           const state = states[config.field];
@@ -926,6 +940,16 @@ document.addEventListener('DOMContentLoaded', function () {
         row.hidden = !(queryMatch && fieldMatch);
         if (row.hidden && opts.onRowHidden) { opts.onRowHidden(row); }
       });
+      if (opts.onAfterFilter) { opts.onAfterFilter(rows); }
+    };
+
+    const applyInitialPreset = function () {
+      const presetConfig = fieldConfigs.find(function (c) { return !!c.defaultSelected; });
+      if (presetConfig) {
+        refreshCascade(presetConfig.field);
+      } else {
+        applyFilter();
+      }
     };
 
     buildFilterMenus();
@@ -964,7 +988,7 @@ document.addEventListener('DOMContentLoaded', function () {
         closeAllMenus();
         if (searchInput) { searchInput.value = ''; }
         buildFilterMenus();
-        applyFilter();
+        applyInitialPreset();
       });
     }
 
@@ -975,7 +999,7 @@ document.addEventListener('DOMContentLoaded', function () {
       });
     }
 
-    applyFilter();
+    applyInitialPreset();
   }
 
   // ── Database Hits table ───────────────────────────────────────────────────
@@ -986,7 +1010,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // Toggle comment expansion row when clicking an expandable db-hit row.
     dbHitTbody.querySelectorAll('.db-hit-row--expandable').forEach(function (row) {
       const toggleComment = function (event) {
-        if (event && event.target && event.target.closest('a, button')) { return; }
+        if (event && event.target && event.target.closest('a, button, .db-hit-freq-info')) { return; }
         const rowId = row.getAttribute('data-comment-row');
         if (!rowId) { return; }
         const commentRow = document.getElementById(rowId);
@@ -1003,15 +1027,62 @@ document.addEventListener('DOMContentLoaded', function () {
       });
     });
 
+    const dbHitStatusSortBtn = dbHitTable.querySelector('.db-hit-status-sort-button');
+    if (dbHitStatusSortBtn) {
+      const applyDbHitStatusSort = function (direction) {
+        const rows = Array.from(dbHitTbody.querySelectorAll('.db-hit-row'));
+        const pairs = rows.map(function (row) {
+          const commentId = row.getAttribute('data-comment-row');
+          const commentRow = commentId ? document.getElementById(commentId) : null;
+          return { row: row, commentRow: commentRow };
+        });
+        const statusRank = function (row) {
+          return (row.getAttribute('data-status-value') || '') === 'Confirmed' ? 0 : 1;
+        };
+        const factor = direction === 'desc' ? -1 : 1;
+        pairs.sort(function (left, right) {
+          const rankDiff = (statusRank(left.row) - statusRank(right.row)) * factor;
+          if (rankDiff !== 0) { return rankDiff; }
+          const leftIdx = Number(left.row.getAttribute('data-sort-index') || 0);
+          const rightIdx = Number(right.row.getAttribute('data-sort-index') || 0);
+          return leftIdx - rightIdx;
+        });
+        pairs.forEach(function (pair) {
+          dbHitTbody.appendChild(pair.row);
+          if (pair.commentRow) {
+            dbHitTbody.appendChild(pair.commentRow);
+          }
+        });
+      };
+
+      dbHitStatusSortBtn.addEventListener('click', function () {
+        const currentDir = this.getAttribute('data-sort-direction') || 'asc';
+        const nextDir = currentDir === 'asc' ? 'desc' : 'asc';
+        this.setAttribute('data-sort-direction', nextDir);
+        const indicator = this.querySelector('.mutation-sort-indicator');
+        if (indicator) {
+          indicator.textContent = nextDir === 'asc' ? '↑' : '↓';
+        }
+        applyDbHitStatusSort(nextDir);
+      });
+    }
+
     const dbHitSearchInput = document.getElementById('db-hit-search-input');
+    const hasStatusFilter = !!document.querySelector('.mutation-filter-menu[data-filter-group="db-hit-status"]');
+    const dbHitFieldConfigs = [];
+    if (hasStatusFilter) {
+      dbHitFieldConfigs.push({ field: 'db-hit-status', attr: 'data-status-value', defaultSelected: ['Confirmed'] });
+    }
+    dbHitFieldConfigs.push(
+      { field: 'db-hit-drug-class', attr: 'data-drug-class-value' },
+      { field: 'db-hit-drug',       attr: 'data-drug-value' },
+      { field: 'db-hit-freq',       attr: 'data-freq-value' },
+    );
+
     createFacetedTable({
       table:          dbHitTable,
       rowSelector:    '.db-hit-row',
-      fieldConfigs: [
-        { field: 'db-hit-drug-class', attr: 'data-drug-class-value' },
-        { field: 'db-hit-drug',       attr: 'data-drug-value' },
-        { field: 'db-hit-freq',       attr: 'data-freq-value' },
-      ],
+      fieldConfigs:   dbHitFieldConfigs,
       searchInput:    dbHitSearchInput,
       filterMenus:    Array.from(document.querySelectorAll('.mutation-filter-menu[data-filter-group^="db-hit-"]')),
       toolbar:        dbHitSearchInput && dbHitSearchInput.closest('[role="region"]'),
@@ -1026,13 +1097,41 @@ document.addEventListener('DOMContentLoaded', function () {
           row.setAttribute('aria-expanded', 'false');
         }
       },
+      onAfterFilter: function (rows) {
+        const hiddenNotice = document.querySelector('[data-unconfirmed-hidden-notice]');
+        const disclaimer = document.querySelector('[data-unconfirmed-disclaimer]');
+        if (!hiddenNotice && !disclaimer) { return; }
+        const visibleConfirmed = rows.some(function (r) {
+          return !r.hidden && (r.getAttribute('data-status-value') || '') === 'Confirmed';
+        });
+        const visibleUnconfirmed = rows.some(function (r) {
+          return !r.hidden && (r.getAttribute('data-status-value') || '') === 'Unconfirmed';
+        });
+        const hasAnyUnconfirmed = rows.some(function (r) {
+          return (r.getAttribute('data-status-value') || '') === 'Unconfirmed';
+        });
+        const statusMenu = document.querySelector('.mutation-filter-menu[data-filter-group="db-hit-status"]');
+        const unconfBox = statusMenu && Array.from(statusMenu.querySelectorAll('.mutation-filter-option')).find(function (cb) {
+          return cb.value === 'Unconfirmed';
+        });
+        const unconfUnchecked = !!(unconfBox && !unconfBox.checked);
+        if (hiddenNotice) {
+          hiddenNotice.hidden = !(hasAnyUnconfirmed && !visibleConfirmed && !visibleUnconfirmed && unconfUnchecked);
+        }
+        if (disclaimer) {
+          disclaimer.hidden = !visibleUnconfirmed;
+        }
+        postReportHeight();
+      },
       onDownload: function (collectRows, table) {
+        const hasStatus = !!table.querySelector('thead th.db-hit-status-th');
         const hasPubs = (table.querySelector('thead th:last-child')?.textContent || '').trim() === 'References';
         const hasDrugClass = !!table.querySelector('thead th.db-hit-drug-class-th');
         const hasReference = Array.from(table.querySelectorAll('thead th')).some(function (th) {
           return th.textContent.trim() === 'Reference';
         });
         const headers = [];
+        if (hasStatus) { headers.push('Status'); }
         if (hasDrugClass) { headers.push('Drug class'); }
         headers.push('Drug', 'Mutations');
         if (hasReference) { headers.push('Reference'); }
@@ -1042,6 +1141,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         collectRows().forEach(function (row) {
           if (row.hidden) { return; }
+          const status = hasStatus ? (row.getAttribute('data-status-value') || '').trim() : '';
           const drugClass = hasDrugClass ? (row.querySelector('.db-hit-drug-class-cell')?.textContent || '').trim() : '';
           const drug = (row.querySelector('.db-hit-drug-cell')?.textContent || '').trim();
           const mutGroups = Array.from(row.querySelectorAll('.db-hit-mut-group')).map(function (g) {
@@ -1054,6 +1154,7 @@ document.addEventListener('DOMContentLoaded', function () {
           const freq = (row.getAttribute('data-freq-value') || '').trim();
           const source = (row.querySelector('.db-hit-source-cell')?.textContent || '').trim();
           const fields = [];
+          if (hasStatus) { fields.push(status); }
           if (hasDrugClass) { fields.push(drugClass); }
           fields.push(drug, mutGroups);
           if (hasReference) { fields.push(reference); }

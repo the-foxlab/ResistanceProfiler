@@ -626,3 +626,91 @@ class TestClassify:
         finally:
             rconn.close()
             pconn.close()
+
+
+class TestUnconfirmedFormulaRegenerateAndSyncParity:
+    """Live, DB-regenerated, JSON-regenerated, and post-sync reports preserve unconfirmed hits identically."""
+
+    def test_live_regenerate_and_sync_preserve_unconfirmed_formula_hit_and_isolation(
+        self, tmp_path: Path,
+    ) -> None:
+        from respro.cli.init import init_project
+        from tests.conftest import TINY_REF_SEQ, write_genbank
+
+        gb = tmp_path / 'tiny.gb'
+        write_genbank(gb, [{
+            'id': 'tiny_ref',
+            'accession': 'tiny_ref',
+            'sequence': TINY_REF_SEQ,
+            'features': [{'feature': 'gag', 'protein': 'Gag', 'start': 1, 'end': 87, 'strand': '+'}],
+        }])
+        # Two formula-only members at codon 2 (K->E, pos 4 A->G) and codon 3 (A->V, pos 8 C->T)
+        rules_tsv = tmp_path / 'rules.tsv'
+        rules_tsv.write_text(
+            'feature\treference_identifier\tposition\treference\tmutation\tantiviral\tphenotype\tmember_id\n'
+            'gag\ttiny_ref\t2\tK\tE\t\tunknown\tM1\n'
+            'gag\ttiny_ref\t3\tA\tV\t\tunknown\tM2\n',
+            encoding='utf-8',
+        )
+        formula_tsv = tmp_path / 'formula.tsv'
+        formula_tsv.write_text(
+            'group_id\tantiviral\texpression\tphenotype\tcomment\n'
+            'combo_g1\tComboDrug\t(M1 AND M2)\tresistant\tNeeds phasing confirmation\n',
+            encoding='utf-8',
+        )
+        db = tmp_path / 'project.db'
+        init_project(
+            db_path=db, name='combo-parity', genbank_paths=[gb],
+            rules_tsv=rules_tsv, formula_rules_tsv=formula_tsv, additional_info=False,
+        )
+
+        ref_fa = tmp_path / 'ref.fasta'
+        ref_fa.write_text(f'>tiny_ref\n{TINY_REF_SEQ}\n', encoding='utf-8')
+        # Codon 2: AAA (pos 4..6) -> GAA (pos 4 A->G) at AF=0.50
+        # Codon 3: GCT (pos 7..9) -> GTT (pos 8 C->T) at AF=0.50 -> L=0, U=0.5, F=0 -> unconfirmed!
+        vcf = tmp_path / 'sample.vcf'
+        vcf.write_text(
+            '##fileformat=VCFv4.2\n'
+            '##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency">\n'
+            '##INFO=<ID=DP,Number=1,Type=Integer,Description="Read Depth">\n'
+            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+            'tiny_ref\t4\t.\tA\tG\t100\tPASS\tAF=0.50;DP=200\n'
+            'tiny_ref\t8\t.\tC\tT\t100\tPASS\tAF=0.50;DP=200\n',
+            encoding='utf-8',
+        )
+
+        rdb = tmp_path / 'results.db'
+        live_dir = tmp_path / 'live'
+        live_res = runner.invoke(app, [
+            'vcf', '--project', str(db), '--vcf', str(vcf), '--ref-fasta', str(ref_fa),
+            '--results-db', str(rdb), '--output', str(live_dir),
+            '--export', 'json', '--min-af', '0.01', '--min-depth', '0',
+        ])
+        assert live_res.exit_code == 0, live_res.output
+
+        live_html = (live_dir / 'sample.report.html').read_text(encoding='utf-8')
+        live_json = live_dir / 'sample.results.json'
+
+        assert 'No mutations found in database' in live_html
+        assert 'data-status-value="Unconfirmed"' in live_html
+        assert 'Needs phasing confirmation' in live_html
+
+        def _regen(extra_args: list[str], name: str) -> str:
+            out_dir = tmp_path / name
+            res = runner.invoke(app, ['regenerate', *extra_args, '--project', str(db), '--output', str(out_dir)])
+            assert res.exit_code == 0, res.output
+            return (out_dir / 'sample.report.html').read_text(encoding='utf-8')
+
+        regen_db_html = _regen(['--results-db', str(rdb), '--run-id', '1'], 'regen_db')
+        regen_json_html = _regen(['--json', str(live_json)], 'regen_json')
+
+        r_sync = runner.invoke(app, ['manage', 'results', str(rdb), '--sync', str(db)])
+        assert r_sync.exit_code == 0, r_sync.output
+        regen_sync_html = _regen(['--results-db', str(rdb), '--run-id', '1'], 'regen_sync')
+
+        def _db_tab(html: str) -> str:
+            return html.split('<div id="tab-database-hits"', 1)[1].split('<div id="tab-similarity', 1)[0]
+
+        assert _db_tab(regen_db_html) == _db_tab(live_html)
+        assert _db_tab(regen_json_html) == _db_tab(live_html)
+        assert _db_tab(regen_sync_html) == _db_tab(live_html)

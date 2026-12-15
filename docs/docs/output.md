@@ -51,6 +51,13 @@ supplied reference FASTA and the stored database reference (assumed frequency
 `1.0`, or the remaining uncalled fraction `1 − VCF AF` when a sub-1.0 VCF call
 overlaps that position). The column is omitted in FASTA mode.
 
+### Unconfirmed combinatorial candidates in Mutations in Database
+
+When one or more combinatorial (formula) rules have all required mutations present individually but fail the Fréchet co-occurrence threshold (default `0.5`, i.e. $L \ge U - L$) or have unknown phase ($L = 0$), the **Mutations in Database** table adds a sortable **Status** column (`Confirmed` / `Unconfirmed`) and a matching **Status** filter preset:
+
+- **Hidden by default:** `Confirmed` is checked and `Unconfirmed` is unchecked on load and after **Reset filters**. Enable **Unconfirmed** in the **Status** filter to inspect candidates (displaying per-member amino-acid frequencies, a co-occurrence range chip `0–U%` or `L–U%`, and hover details explaining why co-occurrence was not confirmed).
+- **Strictly isolated (informational only):** Unconfirmed candidates never enter drug interpretation, `Summary` counts, the header hit badge, `All Mutations` `In database` flags, lollipop plots, `*.results.tsv`, PDF summary reports, or multi-sample comparison heatmaps. When no unconfirmed candidates exist, the **Status** column and filter are omitted completely.
+
 ### Terminology in HTML and PDF reports
 
 HTML and PDF reports automatically adapt their agent terminology (narrative text, table headers, filter labels, empty states, and the `{Label} Information` tab / `{Label} Summary` section) from the database's `drug.kind` provenance:
@@ -75,10 +82,10 @@ A structured, machine-readable, path-free export for automation and reproducibil
   - `project_content_hash`: SHA-256 hex digest of the canonical scientific tables in the project database (excluding the query-mapping cache and timestamps)
   - `config_digest`: SHA-256 hex digest of scientific configuration parameters (`matching`, `similarity`, `codon`, `af_bins`, `af_bins_fasta`, `alignment`) plus CLI cutoffs (`mode`, `min_af`, `min_depth`)
   - `inputs`: role-keyed input file digests (`consensus_fasta` in FASTA mode; `vcf`, `ref_fasta`, and optional `bam` in VCF mode), storing only `filename` (basename only) and `sha256`
-- `run` — run metadata and summary counts (`project_db_path` stores the database filename only; no absolute local filesystem paths are exported)
+- `run` — run metadata and summary counts (`project_db_path` stores the database filename only; no absolute local filesystem paths are exported; `formula_hits` counts confirmed formula hits only)
 - `variant_result` — lossless per-variant rows (internal and user-supplied coordinates, amino-acid consequences, `drug_hits` including rule `position` and `comment`, combined-codon states, `haplotype_links`, and `variant_source` in VCF mode)
 - `coverage_gap` — non-covered codon intervals
-- `formula_rule_hit` — fired combination rules (including formula `comment`, member `reference_identifier`, and contig-disambiguated `matched_variants`)
+- `formula_rule_hit` — persisted combination rules (including formula `comment`, member `reference_identifier`, contig-disambiguated `matched_variants`, `frechet_upper`, `min_cooccurrence_threshold`, `member_frequencies`, and a boolean `confirmed` flag: `true` for confirmed hits and `false` for presence-matched unconfirmed candidates; omitted `confirmed` in older v2 files defaults to `true`)
 - `sample_classification` — optional manual classifications
 - `references` — ordered per-contig reference groups (`reference_name`, `query_name`, and `profiled_feature_names`)
 
@@ -150,7 +157,7 @@ respro vcf \
 - **Single rules**: one row per matching rule. A variant conferring resistance to
   two drugs produces **two rows**, each carrying that rule's own
   phenotype/IC50/fold-IC50/score.
-- **Formula (combinatorial) rules**: one **combined row** per fired formula rule.
+- **Formula (combinatorial) rules**: one **combined row** per **confirmed** formula rule (unconfirmed candidates are never written to `*.results.tsv`, PDF summaries, or multi-sample comparison).
   Member mutations are joined with `;` in `gene`, `nt_mut`, `nt_mut_user`,
   `variant_source`, `aa_effects`, and `strand` (`aa_frequency` reports the
   formula hit's Fréchet lower bound). The phenotype/IC50/fold-IC50/score
